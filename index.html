@@ -12738,6 +12738,17 @@ body[data-vista="manual"] #avisoBar {
 span.acc-nc{cursor:default}
 .acc-sin-nc{color:#b26a00;font-weight:600;font-size:.85rem}
 .acc-nc-btn{padding:4px 10px;font-size:.82rem;white-space:nowrap}
+/* En compu la página mide lo mismo que la ventana: la lista de clientes
+   (izquierda) y el panel principal tienen cada uno su propia barra */
+@media (min-width: 781px) {
+  .app { height: 100vh; height: 100dvh; min-height: 0; overflow: hidden; }
+  .shell { flex: 1; min-width: 0; min-height: 0; height: 100%; }
+  .sidebar { min-height: 0; }
+  .client-list { min-height: 0; scrollbar-width: thin; scrollbar-color: var(--border-strong, #c9c2d9) transparent; }
+  .client-list::-webkit-scrollbar { width: 8px; }
+  .client-list::-webkit-scrollbar-thumb { background: var(--border-strong, #c9c2d9); border-radius: 8px; }
+  .client-list::-webkit-scrollbar-track { background: transparent; }
+}
 </style>
 </head>
 
