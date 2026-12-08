@@ -12701,6 +12701,9 @@ body[data-vista="manual"] #avisoBar {
 
 }
 
+.clave-nueva-fila{display:flex;gap:8px;margin:10px 0 4px}
+.clave-nueva-input{flex:1;min-width:0;font-size:1.05rem;padding:10px 12px;border-radius:10px;border:1px solid var(--line,#ccc);font-family:ui-monospace,monospace}
+.clave-nueva-error{color:#c0392b;font-size:.9rem;margin:4px 0 0}
 </style>
 </head>
 
@@ -29397,63 +29400,193 @@ body[data-vista="manual"] #avisoBar {
     }
 
 
-    /* nueva contraseña */
+    /* nueva contraseña: la elige el administrador (o la genera) */
 
-    var clave =
-      generarClave();
+    pedirClaveNueva(v.nombre || v.usuario).then(
+      function (clave) {
 
+        if (!clave) {
 
-    var salt =
-      nuevoSalt();
+          return;
 
-
-    hashClave(salt, clave)
-      .then(
-        function (hash) {
-
-          var lista =
-            state.vendedores.map(
-              function (x) {
-
-                return x.id === id
-                  ? Object.assign({}, x, { salt: salt, hash: hash, claveCambiada: Date.now() })
-                  : x;
-
-              }
-            );
+        }
 
 
-          return guardarVendedores(lista).then(
+        var salt =
+          nuevoSalt();
+
+
+        hashClave(salt, clave)
+          .then(
+            function (hash) {
+
+              var lista =
+                state.vendedores.map(
+                  function (x) {
+
+                    return x.id === id
+                      ? Object.assign({}, x, { salt: salt, hash: hash, claveCambiada: Date.now() })
+                      : x;
+
+                  }
+                );
+
+
+              return guardarVendedores(lista).then(
+                function () {
+
+                  state.vendedores = lista;
+
+
+                  state.usuarioCreado = {
+                    titulo: "✓ Contraseña nueva guardada",
+                    nombre: v.nombre || v.usuario,
+                    usuario: v.usuario,
+                    clave: clave
+                  };
+
+
+                  renderUsuarios();
+
+
+                  els.mainInner.parentNode.scrollTop = 0;
+
+                }
+              );
+
+            }
+          )
+          .catch(
             function () {
 
-              state.vendedores = lista;
-
-
-              state.usuarioCreado = {
-                titulo: "✓ Contraseña nueva generada",
-                nombre: v.nombre || v.usuario,
-                usuario: v.usuario,
-                clave: clave
-              };
-
-
-              renderUsuarios();
-
-
-              els.mainInner.parentNode.scrollTop = 0;
+              showToast("No se pudo cambiar la contraseña.");
 
             }
           );
 
-        }
-      )
-      .catch(
-        function () {
+      }
+    );
 
-          showToast("No se pudo cambiar la contraseña.");
+  }
 
-        }
-      );
+
+  /* modal para escribir la contraseña nueva de un usuario → resuelve con la clave o null */
+
+  function pedirClaveNueva(nombre) {
+
+    return new Promise(
+      function (resolve) {
+
+        var bd =
+          document.createElement("div");
+
+        bd.className =
+          "modal-backdrop op-confirm";
+
+        bd.innerHTML =
+          '<div class="modal-card" role="dialog" aria-modal="true">' +
+            '<h2 class="modal-title">Nueva contraseña</h2>' +
+            '<p class="modal-sub">Escribí la contraseña nueva para <b>' + escapeHtml(nombre) + '</b> (mínimo 6 caracteres), o generá una.</p>' +
+            '<div class="clave-nueva-fila">' +
+              '<input type="text" class="clave-nueva-input" maxlength="40" autocomplete="off" spellcheck="false" value="">' +
+              '<button type="button" class="btn btn-ghost" data-clave-gen="1">Generar</button>' +
+            '</div>' +
+            '<p class="clave-nueva-error" hidden></p>' +
+            '<div class="op-confirm-botones">' +
+              '<button type="button" class="btn btn-primary op-btn-grande" data-clave-ok="1">Guardar contraseña</button>' +
+              '<button type="button" class="btn btn-ghost op-btn-grande op-cancelar" data-clave-no="1">Cancelar</button>' +
+            '</div>' +
+          '</div>';
+
+        document.body.appendChild(bd);
+
+        var input = bd.querySelector(".clave-nueva-input");
+
+        var error = bd.querySelector(".clave-nueva-error");
+
+        input.focus();
+
+        var cerrar = function (valor) {
+
+          bd.remove();
+
+          resolve(valor);
+
+        };
+
+        var guardar = function () {
+
+          var clave = input.value.trim();
+
+          var msg =
+            clave.length < 6
+              ? "La contraseña tiene que tener al menos 6 caracteres."
+              : /\s/.test(clave)
+                ? "La contraseña no puede tener espacios."
+                : "";
+
+          if (msg) {
+
+            error.textContent = msg;
+
+            error.hidden = false;
+
+            input.focus();
+
+            return;
+
+          }
+
+          cerrar(clave);
+
+        };
+
+        input.addEventListener(
+          "keydown",
+          function (e) {
+
+            if (e.key === "Enter") {
+
+              e.preventDefault();
+
+              guardar();
+
+            } else if (e.key === "Escape") {
+
+              cerrar(null);
+
+            }
+
+          }
+        );
+
+        bd.addEventListener(
+          "click",
+          function (e) {
+
+            if (e.target === bd || e.target.closest("[data-clave-no]")) {
+
+              cerrar(null);
+
+            } else if (e.target.closest("[data-clave-gen]")) {
+
+              input.value = generarClave();
+
+              error.hidden = true;
+
+              input.focus();
+
+            } else if (e.target.closest("[data-clave-ok]")) {
+
+              guardar();
+
+            }
+
+          }
+        );
+
+      }
+    );
 
   }
 
