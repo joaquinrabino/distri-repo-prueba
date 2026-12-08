@@ -12733,6 +12733,11 @@ body[data-vista="manual"] #avisoBar {
 .acc-view .link-btn,.link-btn{border:0;background:none;padding:0;color:inherit;text-decoration:underline;cursor:pointer;font:inherit;text-align:left}
 .acc-tabla td{vertical-align:middle}
 @media (max-width:520px){.acc-campos{grid-template-columns:1fr}}
+.acc-num{font-family:ui-monospace,monospace;font-weight:700;white-space:nowrap}
+.acc-nc{display:inline-block;border:1px solid #2e7d32;background:#e8f5e9;color:#1b5e20;border-radius:8px;padding:3px 8px;font-weight:600;white-space:nowrap;cursor:pointer;font:inherit;font-size:.85rem}
+span.acc-nc{cursor:default}
+.acc-sin-nc{color:#b26a00;font-weight:600;font-size:.85rem}
+.acc-nc-btn{padding:4px 10px;font-size:.82rem;white-space:nowrap}
 </style>
 </head>
 
@@ -29670,6 +29675,9 @@ body[data-vista="manual"] #avisoBar {
 
   state.accEstado = "vigentes";
 
+  /* nota de crédito: "" todas, "sin" pendientes, "con" asociadas */
+  state.accNc = "";
+
 
 
   /* quienes pueden autorizar un descuento: vendedores y supervisores */
@@ -30006,6 +30014,204 @@ body[data-vista="manual"] #avisoBar {
 
 
 
+  /* contador de los números correlativos de los accionados */
+  var ACC_CONTADOR_ID = "_accionados_contador";
+
+
+
+  /* número correlativo con formato: 12 → "AC-00012" */
+  function codigoAccionado(it) {
+
+    return it && it.numero ? "AC-" + String(it.numero).padStart(5, "0") : "-";
+
+  }
+
+
+
+  /* modal con un campo de texto → resuelve con el texto (puede ser "") o null */
+  function pedirTexto(titulo, textoHTML, valor, placeholder) {
+
+    return new Promise(
+      function (resolve) {
+
+        var bd = document.createElement("div");
+
+        bd.className = "modal-backdrop op-confirm";
+
+        bd.innerHTML =
+          '<div class="modal-card" role="dialog" aria-modal="true">' +
+            '<h2 class="modal-title">' + escapeHtml(titulo) + '</h2>' +
+            (textoHTML ? '<p class="modal-sub">' + textoHTML + '</p>' : '') +
+            '<div class="clave-nueva-fila"><input type="text" class="clave-nueva-input" maxlength="40" autocomplete="off" placeholder="' + escapeHtml(placeholder || "") + '" value="' + escapeHtml(valor || "") + '"></div>' +
+            '<div class="op-confirm-botones">' +
+              '<button type="button" class="btn btn-primary op-btn-grande" data-txt-ok="1">Guardar</button>' +
+              '<button type="button" class="btn btn-ghost op-btn-grande op-cancelar" data-txt-no="1">Cancelar</button>' +
+            '</div>' +
+          '</div>';
+
+        document.body.appendChild(bd);
+
+        var input = bd.querySelector("input");
+
+        input.focus();
+
+        var cerrar = function (v) {
+
+          bd.remove();
+
+          resolve(v);
+
+        };
+
+        input.addEventListener(
+          "keydown",
+          function (e) {
+
+            if (e.key === "Enter") {
+
+              e.preventDefault();
+
+              cerrar(input.value.trim());
+
+            } else if (e.key === "Escape") {
+
+              cerrar(null);
+
+            }
+
+          }
+        );
+
+        bd.addEventListener(
+          "click",
+          function (e) {
+
+            if (e.target === bd || e.target.closest("[data-txt-no]")) {
+
+              cerrar(null);
+
+            } else if (e.target.closest("[data-txt-ok]")) {
+
+              cerrar(input.value.trim());
+
+            }
+
+          }
+        );
+
+      }
+    );
+
+  }
+
+
+
+  /* asocia (o cambia / quita) la nota de crédito de un accionado */
+  function asociarNotaCredito(clientId, accId) {
+
+    var c = clientePorId(clientId);
+
+    if (!c || !state.canEdit || !state.db) {
+
+      return;
+
+    }
+
+    var it = (c.accionados || []).find(function (x) { return x.id === accId; });
+
+    if (!it) {
+
+      return;
+
+    }
+
+    pedirTexto(
+      "Nota de crédito",
+      "Accionado <b>" + escapeHtml(codigoAccionado(it)) + "</b> · " + escapeHtml(it.producto) + " x" + escapeHtml(String(it.cantidad)) +
+        " · " + escapeHtml(c.nombre || "") + "<br>Escribí el número de la nota de crédito" + (it.notaCredito ? " (vacío para quitarla)" : "") + ".",
+      it.notaCredito || "",
+      "Ej: NC-A 0001-00004567"
+    ).then(
+      function (nc) {
+
+        if (nc === null || nc === (it.notaCredito || "")) {
+
+          return;
+
+        }
+
+        var actual = clientePorId(clientId) || c;
+
+        var f = firma();
+
+        var lista = (actual.accionados || []).map(
+          function (x) {
+
+            if (x.id !== accId) {
+
+              return x;
+
+            }
+
+            var y = Object.assign({}, x);
+
+            if (nc) {
+
+              y.notaCredito = nc;
+
+              y.notaCreditoAt = f.at;
+
+              y.notaCreditoPor = f.porNombre || quienSoy();
+
+            } else {
+
+              delete y.notaCredito;
+
+              delete y.notaCreditoAt;
+
+              delete y.notaCreditoPor;
+
+            }
+
+            return y;
+
+          }
+        );
+
+        return state.db.doc("clientes/" + clientId).update({
+          accionados: lista,
+          historial: [{
+            fecha: Date.now(),
+            usuario: quienSoy(),
+            cambios: [
+              nc
+                ? "Nota de crédito " + nc + " asociada al accionado " + codigoAccionado(it) + " (" + it.producto + ")"
+                : "Se quitó la nota de crédito del accionado " + codigoAccionado(it) + " (" + it.producto + ")"
+            ]
+          }].concat(actual.historial || []).slice(0, HISTORIAL_MAX)
+        }).then(
+          function () {
+
+            showToast(nc ? "Nota de crédito " + nc + " asociada a " + codigoAccionado(it) + "." : "Nota de crédito quitada.");
+
+          }
+        );
+
+      }
+    ).catch(
+      function (err) {
+
+        console.error(err);
+
+        showToast("No se pudo guardar la nota de crédito. Revisá tu conexión.");
+
+      }
+    );
+
+  }
+
+
+
   /* sube las fotos y agrega las filas al cliente → resuelve true / false */
   function guardarAccionados(c, filas, origen) {
 
@@ -30070,31 +30276,70 @@ body[data-vista="manual"] #avisoBar {
 
           var actual = clientePorId(c.id) || c;
 
-          return state.db.doc("clientes/" + c.id).update({
-            accionados: firebase.firestore.FieldValue.arrayUnion.apply(null, items),
-            historial: [{
-              fecha: Date.now(),
-              usuario: quienSoy(),
-              cambios: items.map(
-                function (it) {
+          var refContador = state.db.doc("clientes/" + ACC_CONTADOR_ID);
 
-                  return "Producto accionado: " + it.producto + " x" + it.cantidad +
-                    ", vence el " + fmtDate(it.vence) + ", " + it.descuento + "% de descuento (autorizó " + (it.autorizaNombre || "-") + ")";
+          var refCliente = state.db.doc("clientes/" + c.id);
+
+          /* número correlativo: se reserva en una transacción para que
+             dos cargas al mismo tiempo no repitan el número */
+          return state.db.runTransaction(
+            function (tx) {
+
+              return tx.get(refContador).then(
+                function (snap) {
+
+                  var ultimo = (snap.exists && Number(snap.data().ultimo)) || 0;
+
+                  items.forEach(
+                    function (it, i) {
+
+                      it.numero = ultimo + i + 1;
+
+                    }
+                  );
+
+                  tx.set(refContador, { ultimo: ultimo + items.length, actualizado: Date.now() }, { merge: true });
+
+                  tx.update(refCliente, {
+                    accionados: firebase.firestore.FieldValue.arrayUnion.apply(null, items),
+                    historial: [{
+                      fecha: Date.now(),
+                      usuario: quienSoy(),
+                      cambios: items.map(
+                        function (it) {
+
+                          return "Producto accionado " + codigoAccionado(it) + ": " + it.producto + " x" + it.cantidad +
+                            ", vence el " + fmtDate(it.vence) + ", " + it.descuento + "% de descuento (autorizó " + (it.autorizaNombre || "-") + ")";
+
+                        }
+                      )
+                    }]
+                      .concat(actual.historial || [])
+                      .slice(0, HISTORIAL_MAX)
+                  });
 
                 }
-              )
-            }]
-              .concat(actual.historial || [])
-              .slice(0, HISTORIAL_MAX)
-          });
+              );
+
+            }
+          ).then(
+            function () {
+
+              return items;
+
+            }
+          );
 
         }
       )
 
       .then(
-        function () {
+        function (items) {
 
-          showToast(plural(filas.length, "producto accionado guardado", "productos accionados guardados") + ".");
+          showToast(
+            (items.length === 1 ? "Accionado guardado con el número " : "Accionados guardados con los números ") +
+            items.map(codigoAccionado).join(", ") + "."
+          );
 
           return true;
 
@@ -30177,7 +30422,7 @@ body[data-vista="manual"] #avisoBar {
 
     var it = (c.accionados || []).find(function (x) { return x.id === accId; });
 
-    if (!it || !confirm("¿Eliminar el producto accionado " + it.producto + " de " + (c.nombre || "este cliente") + "?")) {
+    if (!it || !confirm("¿Eliminar el producto accionado " + codigoAccionado(it) + " · " + it.producto + " de " + (c.nombre || "este cliente") + "?")) {
 
       return;
 
@@ -30275,19 +30520,21 @@ body[data-vista="manual"] #avisoBar {
       (
         lista.length
           ? '<div class="table-wrap"><table class="ops-table acc-tabla"><thead><tr>' +
-              '<th>Vence</th><th>Producto</th><th>Cant.</th><th>Desc.</th><th>Autorizó</th><th>Cargó</th><th>Fotos</th>' +
+              '<th>N°</th><th>Vence</th><th>Producto</th><th>Cant.</th><th>Desc.</th><th>Autorizó</th><th>Cargó</th><th>Nota de crédito</th><th>Fotos</th>' +
             '</tr></thead><tbody>' +
             lista.map(
               function (it) {
 
                 return (
                   '<tr>' +
+                    '<td class="acc-num">' + escapeHtml(codigoAccionado(it)) + '</td>' +
                     '<td>' + chipVenceAccionado(it.vence) + '</td>' +
                     '<td>' + escapeHtml(it.producto) + '</td>' +
                     '<td>' + escapeHtml(String(it.cantidad)) + '</td>' +
                     '<td><strong>' + escapeHtml(String(it.descuento)) + '%</strong></td>' +
                     '<td>' + escapeHtml(it.autorizaNombre || "-") + '</td>' +
                     '<td>' + escapeHtml((it.porNombre || "-") + (it.fecha ? " · " + fmtDate(it.fecha) : "")) + '</td>' +
+                    '<td>' + (it.notaCredito ? '<span class="acc-nc">' + escapeHtml(it.notaCredito) + '</span>' : '<span class="acc-sin-nc">Pendiente</span>') + '</td>' +
                     '<td>' + fotosAccionadoHtml(it) + '</td>' +
                   '</tr>'
                 );
@@ -30327,7 +30574,7 @@ body[data-vista="manual"] #avisoBar {
     return out.sort(
       function (a, b) {
 
-        return (a.it.vence || "9999").localeCompare(b.it.vence || "9999") || (b.it.at || 0) - (a.it.at || 0);
+        return (a.it.vence || "9999").localeCompare(b.it.vence || "9999") || (a.it.numero || 0) - (b.it.numero || 0);
 
       }
     );
@@ -30396,10 +30643,22 @@ body[data-vista="manual"] #avisoBar {
 
         }
 
+        if (state.accNc === "sin" && x.it.notaCredito) {
+
+          return false;
+
+        }
+
+        if (state.accNc === "con" && !x.it.notaCredito) {
+
+          return false;
+
+        }
+
         if (buscar) {
 
           var txt = normalizarTexto(
-            [x.c.nombre, x.c.razonSocial, x.c.codigo, x.it.producto, x.it.autorizaNombre, x.it.porNombre].join(" ")
+            [codigoAccionado(x.it), x.it.numero, x.it.notaCredito, x.c.nombre, x.c.razonSocial, x.c.codigo, x.it.producto, x.it.autorizaNombre, x.it.porNombre].join(" ")
           );
 
           if (txt.indexOf(buscar) === -1) {
@@ -30440,6 +30699,8 @@ body[data-vista="manual"] #avisoBar {
 
     var pronto = vigentes.filter(function (x) { return x.dias !== null && x.dias <= 7; });
 
+    var sinNc = todos.filter(function (x) { return !x.it.notaCredito; }).length;
+
     var unidades = vigentes.reduce(function (s, x) { return s + (Number(x.it.cantidad) || 0); }, 0);
 
     var lista = accionadosFiltrados();
@@ -30459,9 +30720,10 @@ body[data-vista="manual"] #avisoBar {
           '<div class="acc-tile acc-tile-alerta"><strong>' + pronto.length + '</strong><span>Vencen en 7 días o menos</span></div>' +
           '<div class="acc-tile"><strong>' + unidades + '</strong><span>Unidades en descuento</span></div>' +
           '<div class="acc-tile"><strong>' + (todos.length - vigentes.length) + '</strong><span>Ya vencidos</span></div>' +
+          '<div class="acc-tile acc-tile-alerta"><strong>' + sinNc + '</strong><span>Sin nota de crédito</span></div>' +
         '</div>' +
         '<div class="prom-filtros">' +
-          '<input type="search" id="accBuscar" placeholder="Buscar cliente, producto, quién autorizó…" value="' + escapeHtml(state.accBuscar) + '">' +
+          '<input type="search" id="accBuscar" placeholder="Buscar N° (AC-00012), nota de crédito, cliente, producto…" value="' + escapeHtml(state.accBuscar) + '">' +
           '<select class="grupo-select" id="accEstado" aria-label="Estado">' +
             [["vigentes", "Sin vencer"], ["pronto", "Vencen en 7 días o menos"], ["vencidos", "Vencidos"], ["todos", "Todos"]].map(
               function (o) {
@@ -30471,11 +30733,20 @@ body[data-vista="manual"] #avisoBar {
               }
             ).join("") +
           '</select>' +
+          '<select class="grupo-select" id="accNc" aria-label="Nota de crédito">' +
+            [["", "Con y sin nota de crédito"], ["sin", "Sin nota de crédito"], ["con", "Con nota de crédito"]].map(
+              function (o) {
+
+                return '<option value="' + o[0] + '"' + (state.accNc === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+
+              }
+            ).join("") +
+          '</select>' +
         '</div>' +
         (
           lista.length
             ? '<div class="table-wrap"><table class="ops-table acc-tabla"><thead><tr>' +
-                '<th>Vence</th><th>Cliente</th><th>Producto</th><th>Cant.</th><th>Desc.</th><th>Autorizó</th><th>Cargó</th><th>Fotos</th>' +
+                '<th>N°</th><th>Vence</th><th>Cliente</th><th>Producto</th><th>Cant.</th><th>Desc.</th><th>Autorizó</th><th>Cargó</th><th>Nota de crédito</th><th>Fotos</th>' +
                 (state.canEdit ? '<th></th>' : '') +
               '</tr></thead><tbody>' +
               lista.map(
@@ -30485,8 +30756,9 @@ body[data-vista="manual"] #avisoBar {
 
                   return (
                     '<tr>' +
+                      '<td class="acc-num">' + escapeHtml(codigoAccionado(it)) + '</td>' +
                       '<td>' + chipVenceAccionado(it.vence) + '</td>' +
-                      '<td><button type="button" class="link-btn" data-acc-cliente="' + escapeHtml(x.c.id) + '">' +
+                      '<td><button type="button" class="link-btn" data-acc-cliente=""' + escapeHtml(x.c.id) + '">' +
                         (x.c.codigo ? '#' + escapeHtml(String(x.c.codigo)) + ' ' : '') + escapeHtml(x.c.nombre || "-") +
                       '</button></td>' +
                       '<td>' + escapeHtml(it.producto) + '</td>' +
@@ -30494,6 +30766,15 @@ body[data-vista="manual"] #avisoBar {
                       '<td><strong>' + escapeHtml(String(it.descuento)) + '%</strong></td>' +
                       '<td>' + escapeHtml(it.autorizaNombre || "-") + '</td>' +
                       '<td>' + escapeHtml((it.porNombre || "-") + (it.fecha ? " · " + fmtDate(it.fecha) : "")) + '</td>' +
+                      '<td>' +
+                        (
+                          state.canEdit
+                            ? '<button type="button" class="' + (it.notaCredito ? 'acc-nc' : 'btn btn-ghost acc-nc-btn') + '" data-acc-nc="' + escapeHtml(it.id) + '" data-acc-nc-cliente="' + escapeHtml(x.c.id) + '" title="' + (it.notaCredito ? 'Cambiar la nota de crédito' : 'Asociar nota de crédito') + '">' +
+                                (it.notaCredito ? escapeHtml(it.notaCredito) + ' &#9998;' : '+ Asociar NC') +
+                              '</button>'
+                            : (it.notaCredito ? '<span class="acc-nc">' + escapeHtml(it.notaCredito) + '</span>' : '<span class="acc-sin-nc">Pendiente</span>')
+                        ) +
+                      '</td>' +
                       '<td>' + fotosAccionadoHtml(it) + '</td>' +
                       (
                         state.canEdit
@@ -30542,6 +30823,17 @@ body[data-vista="manual"] #avisoBar {
       }
     );
 
+    document.getElementById("accNc").addEventListener(
+      "change",
+      function (e) {
+
+        state.accNc = e.target.value;
+
+        renderAccionados(true);
+
+      }
+    );
+
     document.getElementById("accEstado").addEventListener(
       "change",
       function (e) {
@@ -30559,7 +30851,11 @@ body[data-vista="manual"] #avisoBar {
 
         var b;
 
-        if ((b = e.target.closest("[data-acc-del]"))) {
+        if ((b = e.target.closest("[data-acc-nc]"))) {
+
+          asociarNotaCredito(b.getAttribute("data-acc-nc-cliente"), b.getAttribute("data-acc-nc"));
+
+        } else if ((b = e.target.closest("[data-acc-del]"))) {
 
           eliminarAccionado(b.getAttribute("data-acc-del-cliente"), b.getAttribute("data-acc-del"));
 
@@ -30617,7 +30913,7 @@ body[data-vista="manual"] #avisoBar {
         function () {
 
           var filas = [
-            ["Vence", "Días", "Número", "Cliente", "Producto", "Cantidad", "Descuento %", "Autorizó", "Cargó", "Fecha de carga", "Foto cantidad", "Foto vencimiento"]
+            ["N° accionado", "Nota de crédito", "Vence", "Días", "Número de cliente", "Cliente", "Producto", "Cantidad", "Descuento %", "Autorizó", "Cargó", "Fecha de carga", "Foto cantidad", "Foto vencimiento"]
           ].concat(
             lista.map(
               function (x) {
@@ -30625,6 +30921,7 @@ body[data-vista="manual"] #avisoBar {
                 var it = x.it;
 
                 return [
+                  codigoAccionado(it), it.notaCredito || "",
                   it.vence ? fmtDate(it.vence) : "", x.dias === null ? "" : x.dias, x.c.codigo || "", x.c.nombre || "",
                   it.producto, it.cantidad, it.descuento, it.autorizaNombre || "", it.porNombre || "",
                   it.fecha ? fmtDate(it.fecha) : "", it.fotoCantUrl || "", it.fotoVenceUrl || ""
