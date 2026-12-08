@@ -12704,6 +12704,35 @@ body[data-vista="manual"] #avisoBar {
 .clave-nueva-fila{display:flex;gap:8px;margin:10px 0 4px}
 .clave-nueva-input{flex:1;min-width:0;font-size:1.05rem;padding:10px 12px;border-radius:10px;border:1px solid var(--line,#ccc);font-family:ui-monospace,monospace}
 .clave-nueva-error{color:#c0392b;font-size:.9rem;margin:4px 0 0}
+.acc-modal .modal-card{max-width:640px;width:calc(100% - 24px);max-height:92vh;overflow:auto}
+.acc-filas{display:flex;flex-direction:column;gap:12px;margin:10px 0}
+.acc-fila{border:1px solid var(--border-strong,#ccc);border-radius:12px;padding:10px 12px;background:var(--surface-2,#f6f6f6)}
+.acc-fila-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.acc-quitar{border:0;background:transparent;font-size:1.4rem;line-height:1;cursor:pointer;color:var(--ink-soft,#666);padding:0 6px}
+.acc-fotos{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+.acc-foto{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:90px;border:2px dashed var(--border-strong,#bbb);border-radius:10px;cursor:pointer;text-align:center;font-size:.85rem;padding:6px;overflow:hidden}
+.acc-foto input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.acc-foto-prev{width:100%;height:64px;background:center/cover no-repeat;border-radius:6px;display:none}
+.acc-foto.con-foto{border-style:solid;border-color:#2e7d32}
+.acc-foto.con-foto .acc-foto-prev{display:block}
+.acc-campos{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.acc-campos label{display:flex;flex-direction:column;gap:3px;font-size:.85rem;font-weight:600}
+.acc-campos input,.acc-campos select{font:inherit;font-weight:400;padding:8px 10px;border-radius:8px;border:1px solid var(--border-strong,#ccc);min-width:0}
+.acc-campos .acc-ancho{grid-column:1/-1}
+.acc-mas{width:100%}
+.acc-cargar{margin:10px 0 4px}
+.acc-vence{display:inline-flex;flex-direction:column;padding:3px 8px;border:1px solid;border-radius:8px;font-weight:700;white-space:nowrap;font-size:.85rem}
+.acc-vence small{font-weight:500;font-size:.72rem}
+.acc-thumbs{display:inline-flex;gap:4px}
+.acc-thumbs img{width:42px;height:42px;object-fit:cover;border-radius:6px;display:block}
+.acc-resumen{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:12px 0}
+.acc-tile{border:1px solid var(--border-strong,#ddd);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;background:var(--surface,#fff)}
+.acc-tile strong{font-size:1.5rem}
+.acc-tile span{font-size:.82rem;color:var(--ink-soft,#666)}
+.acc-tile-alerta strong{color:#c0392b}
+.acc-view .link-btn,.link-btn{border:0;background:none;padding:0;color:inherit;text-decoration:underline;cursor:pointer;font:inherit;text-align:left}
+.acc-tabla td{vertical-align:middle}
+@media (max-width:520px){.acc-campos{grid-template-columns:1fr}}
 </style>
 </head>
 
@@ -13854,6 +13883,8 @@ body[data-vista="manual"] #avisoBar {
     state.manualView = false;
 
     state.promotoresView = false;
+
+    state.accionadosView = false;
 
     state.tareaForm = null;
 
@@ -17156,6 +17187,16 @@ body[data-vista="manual"] #avisoBar {
     }
 
 
+    /* productos accionados (en descuento) */
+    if (state.accionadosView && puede("asignar")) {
+
+      renderAccionados();
+
+      return;
+
+    }
+
+
     /* promotores y sus clientes */
     if (state.promotoresView && puede("asignar")) {
 
@@ -19051,6 +19092,15 @@ body[data-vista="manual"] #avisoBar {
         }
 
 
+        if (e.target.closest("[data-acc-cargar]")) {
+
+          cargarAccionadosDe(e.target.closest("[data-acc-cargar]").getAttribute("data-acc-cargar"));
+
+          return;
+
+        }
+
+
         if (e.target.closest("[data-ir-productos]")) {
 
           var cardProd =
@@ -19928,6 +19978,17 @@ body[data-vista="manual"] #avisoBar {
 
 
       productosViewHtml(
+        c
+      ) +
+
+
+      '<div class="section-label section-productos" id="seccionAccionados">' +
+        'Productos accionados' +
+        ((c.accionados || []).length ? ' (' + (c.accionados || []).length + ')' : '') +
+      '</div>' +
+
+
+      accionadosFichaHtml(
         c
       );
 
@@ -29592,6 +29653,1008 @@ body[data-vista="manual"] #avisoBar {
 
 
   /* ========================================================
+     PRODUCTOS ACCIONADOS (en descuento por vencimiento)
+     Antes de cerrar la reposición (promotor) o desde la ficha del
+     cliente (vendedor y demás) se cargan los productos accionados:
+     foto de la cantidad, foto del vencimiento, producto, cantidad,
+     vencimiento, descuento y quién lo autorizó (vendedor o supervisor).
+     Se guardan en clientes/{id}.accionados:
+     { id, producto, cantidad, vence, descuento, autorizaId, autorizaNombre,
+       fotoCantUrl, fotoCantPath, fotoVenceUrl, fotoVencePath,
+       fecha, at, porId, porNombre, origen }
+  ======================================================== */
+
+  state.accionadosView = false;
+
+  state.accBuscar = "";
+
+  state.accEstado = "vigentes";
+
+
+
+  /* quienes pueden autorizar un descuento: vendedores y supervisores */
+  function autorizadoresAccion() {
+
+    return state.vendedores
+      .filter(
+        function (v) {
+
+          var r = rolDeUsuario(v);
+
+          return r === "vendedor" || r === "supervisor";
+
+        }
+      )
+      .sort(
+        function (a, b) {
+
+          return (a.nombre || a.usuario).localeCompare(b.nombre || b.usuario, "es");
+
+        }
+      );
+
+  }
+
+
+
+  function filaAccionadoFormHtml(i) {
+
+    var autorizan = autorizadoresAccion();
+
+    return (
+      '<div class="acc-fila" data-acc-i="' + i + '">' +
+        '<div class="acc-fila-head"><strong>Producto ' + (i + 1) + '</strong>' +
+          '<button type="button" class="acc-quitar" data-acc-quitar="1" aria-label="Quitar producto">&times;</button>' +
+        '</div>' +
+        '<div class="acc-fotos">' +
+          '<label class="acc-foto">' +
+            '<input type="file" accept="image/*" capture="environment" data-acc-foto="cant">' +
+            '<span class="acc-foto-prev"></span>' +
+            '<span class="acc-foto-txt">&#128247; Foto cantidad</span>' +
+          '</label>' +
+          '<label class="acc-foto">' +
+            '<input type="file" accept="image/*" capture="environment" data-acc-foto="vence">' +
+            '<span class="acc-foto-prev"></span>' +
+            '<span class="acc-foto-txt">&#128247; Foto fecha de vencimiento</span>' +
+          '</label>' +
+        '</div>' +
+        '<div class="acc-campos">' +
+          '<label class="acc-ancho">Producto<input type="text" data-acc-campo="producto" maxlength="80" placeholder="Ej: Oreo 118 g" autocomplete="off"></label>' +
+          '<label>Cantidad<input type="number" data-acc-campo="cantidad" min="1" step="1" inputmode="numeric" placeholder="Ej: 12"></label>' +
+          '<label>Vencimiento<input type="date" data-acc-campo="vence"></label>' +
+          '<label>Descuento otorgado (%)<input type="number" data-acc-campo="descuento" min="1" max="100" step="1" inputmode="numeric" placeholder="Ej: 30"></label>' +
+          '<label class="acc-ancho">Autorización' +
+            '<select data-acc-campo="autoriza">' +
+              '<option value="">Elegí quién autorizó…</option>' +
+              autorizan.map(
+                function (v) {
+
+                  return '<option value="' + escapeHtml(v.id) + '">' + escapeHtml(v.nombre || v.usuario) + ' · ' + escapeHtml(ROLES[rolDeUsuario(v)] || "") + '</option>';
+
+                }
+              ).join("") +
+            '</select>' +
+          '</label>' +
+        '</div>' +
+      '</div>'
+    );
+
+  }
+
+
+
+  /* Modal con la tabla de productos accionados.
+     opts.obligatorio: viene del cierre de la reposición (ofrece "No hubo")
+     → resuelve con [filas] (vacío = no hubo) o null (canceló) */
+  function pedirAccionados(c, opts) {
+
+    opts = opts || {};
+
+    return new Promise(
+      function (resolve) {
+
+        var bd = document.createElement("div");
+
+        bd.className = "modal-backdrop op-confirm acc-modal";
+
+        bd.innerHTML =
+          '<div class="modal-card" role="dialog" aria-modal="true">' +
+            '<h2 class="modal-title">Productos accionados</h2>' +
+            '<p class="modal-sub">' + escapeHtml(c.nombre || "Cliente") +
+              (opts.obligatorio ? ' · completá la tabla antes de cerrar el cliente.' : '') +
+            '</p>' +
+            (
+              autorizadoresAccion().length
+                ? ''
+                : '<div class="custom-hint">No hay usuarios con rol Vendedor o Supervisor para autorizar: crealos en <strong>Usuarios</strong>.</div>'
+            ) +
+            '<div class="acc-filas"></div>' +
+            '<button type="button" class="btn btn-ghost acc-mas" data-acc-mas="1">+ Agregar otro producto</button>' +
+            '<p class="clave-nueva-error acc-error" hidden></p>' +
+            '<div class="op-confirm-botones">' +
+              '<button type="button" class="btn btn-primary op-btn-grande" data-acc-ok="1">Guardar productos accionados</button>' +
+              (opts.obligatorio ? '<button type="button" class="btn btn-ghost op-btn-grande" data-acc-ninguno="1">No hubo productos accionados</button>' : '') +
+              '<button type="button" class="btn btn-ghost op-btn-grande op-cancelar" data-acc-no="1">Cancelar</button>' +
+            '</div>' +
+          '</div>';
+
+        document.body.appendChild(bd);
+
+        var cont = bd.querySelector(".acc-filas");
+
+        var error = bd.querySelector(".acc-error");
+
+        var urls = [];
+
+        var agregarFila = function () {
+
+          var n = cont.querySelectorAll(".acc-fila").length;
+
+          cont.insertAdjacentHTML("beforeend", filaAccionadoFormHtml(n));
+
+          renumerar();
+
+        };
+
+        var renumerar = function () {
+
+          var filas = cont.querySelectorAll(".acc-fila");
+
+          filas.forEach(
+            function (f, i) {
+
+              f.querySelector(".acc-fila-head strong").textContent = "Producto " + (i + 1);
+
+              f.querySelector("[data-acc-quitar]").hidden = filas.length < 2;
+
+            }
+          );
+
+        };
+
+        var cerrar = function (valor) {
+
+          urls.forEach(function (u) { URL.revokeObjectURL(u); });
+
+          bd.remove();
+
+          resolve(valor);
+
+        };
+
+        var mostrarError = function (msg, el) {
+
+          error.textContent = msg;
+
+          error.hidden = false;
+
+          if (el) {
+
+            el.focus && el.focus();
+
+            el.scrollIntoView && el.scrollIntoView({ block: "center" });
+
+          }
+
+        };
+
+        var leer = function () {
+
+          var filas = [].slice.call(cont.querySelectorAll(".acc-fila"));
+
+          var salida = [];
+
+          for (var i = 0; i < filas.length; i++) {
+
+            var f = filas[i];
+
+            var q = function (campo) { return f.querySelector('[data-acc-campo="' + campo + '"]'); };
+
+            var fotoCant = f.querySelector('[data-acc-foto="cant"]');
+
+            var fotoVence = f.querySelector('[data-acc-foto="vence"]');
+
+            var n = "Producto " + (i + 1) + ": ";
+
+            var producto = q("producto").value.trim();
+
+            var cantidad = Number(q("cantidad").value);
+
+            var vence = q("vence").value;
+
+            var descuento = Number(q("descuento").value);
+
+            var autorizaId = q("autoriza").value;
+
+            if (!fotoCant.files[0]) { mostrarError(n + "falta la foto de la cantidad.", fotoCant.parentNode); return null; }
+
+            if (!fotoVence.files[0]) { mostrarError(n + "falta la foto de la fecha de vencimiento.", fotoVence.parentNode); return null; }
+
+            if (!producto) { mostrarError(n + "poné el nombre del producto.", q("producto")); return null; }
+
+            if (!(Number.isInteger(cantidad) && cantidad > 0)) { mostrarError(n + "la cantidad tiene que ser un número entero mayor a 0.", q("cantidad")); return null; }
+
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(vence)) { mostrarError(n + "elegí la fecha de vencimiento.", q("vence")); return null; }
+
+            if (!(descuento > 0 && descuento <= 100)) { mostrarError(n + "poné el descuento otorgado (de 1 a 100 %).", q("descuento")); return null; }
+
+            if (!autorizaId) { mostrarError(n + "elegí quién autorizó el descuento.", q("autoriza")); return null; }
+
+            var aut = usuarioPorId(autorizaId);
+
+            salida.push({
+              producto: producto,
+              cantidad: cantidad,
+              vence: vence,
+              descuento: Math.round(descuento * 10) / 10,
+              autorizaId: autorizaId,
+              autorizaNombre: aut ? (aut.nombre || aut.usuario) : "",
+              fileCant: fotoCant.files[0],
+              fileVence: fotoVence.files[0]
+            });
+
+          }
+
+          return salida;
+
+        };
+
+        agregarFila();
+
+        bd.addEventListener(
+          "change",
+          function (e) {
+
+            var input = e.target.closest("[data-acc-foto]");
+
+            if (!input) {
+
+              return;
+
+            }
+
+            var prev = input.parentNode.querySelector(".acc-foto-prev");
+
+            var file = input.files[0];
+
+            input.parentNode.classList.toggle("con-foto", !!file);
+
+            if (file) {
+
+              var u = URL.createObjectURL(file);
+
+              urls.push(u);
+
+              prev.style.backgroundImage = 'url("' + u + '")';
+
+            } else {
+
+              prev.style.backgroundImage = "";
+
+            }
+
+          }
+        );
+
+        bd.addEventListener(
+          "click",
+          function (e) {
+
+            if (e.target.closest("[data-acc-no]")) {
+
+              cerrar(null);
+
+            } else if (e.target.closest("[data-acc-mas]")) {
+
+              agregarFila();
+
+              error.hidden = true;
+
+            } else if (e.target.closest("[data-acc-quitar]")) {
+
+              e.target.closest(".acc-fila").remove();
+
+              renumerar();
+
+            } else if (e.target.closest("[data-acc-ninguno]")) {
+
+              cerrar([]);
+
+            } else if (e.target.closest("[data-acc-ok]")) {
+
+              var filas = leer();
+
+              if (filas) {
+
+                cerrar(filas);
+
+              }
+
+            }
+
+          }
+        );
+
+      }
+    );
+
+  }
+
+
+
+  /* sube una foto sellada y devuelve { url, path } */
+  function subirFotoAccionado(c, file, path) {
+
+    return sellarFoto(file, c).then(
+      function (blob) {
+
+        if (!state.storage) {
+
+          throw new Error("storage");
+
+        }
+
+        return state.storage.ref().child(path)
+          .put(blob, { contentType: "image/jpeg" })
+          .then(function (snap) { return snap.ref.getDownloadURL(); })
+          .then(function (url) { return { url: url, path: path }; });
+
+      }
+    );
+
+  }
+
+
+
+  /* sube las fotos y agrega las filas al cliente → resuelve true / false */
+  function guardarAccionados(c, filas, origen) {
+
+    if (!filas || !filas.length) {
+
+      return Promise.resolve(true);
+
+    }
+
+    if (!state.db) {
+
+      showToast("Sin conexión con la base de datos.");
+
+      return Promise.resolve(false);
+
+    }
+
+    var f = firma();
+
+    showToast("Subiendo las fotos de los productos accionados…");
+
+    return Promise.all(
+      filas.map(
+        function (x, i) {
+
+          var base = "clientes/" + c.id + "/accionados/" + hoyIso() + "-" + f.at + "-" + i;
+
+          return Promise.all([
+            subirFotoAccionado(c, x.fileCant, base + "-cantidad.jpg"),
+            subirFotoAccionado(c, x.fileVence, base + "-vencimiento.jpg")
+          ]).then(
+            function (fotos) {
+
+              return {
+                id: "a" + f.at.toString(36) + i + Math.random().toString(36).slice(2, 5),
+                producto: x.producto,
+                cantidad: x.cantidad,
+                vence: x.vence,
+                descuento: x.descuento,
+                autorizaId: x.autorizaId,
+                autorizaNombre: x.autorizaNombre,
+                fotoCantUrl: fotos[0].url,
+                fotoCantPath: fotos[0].path,
+                fotoVenceUrl: fotos[1].url,
+                fotoVencePath: fotos[1].path,
+                fecha: hoyIso(),
+                at: f.at,
+                porId: f.porId || "",
+                porNombre: f.porNombre || quienSoy(),
+                origen: origen || "ficha"
+              };
+
+            }
+          );
+
+        }
+      )
+    )
+
+      .then(
+        function (items) {
+
+          var actual = clientePorId(c.id) || c;
+
+          return state.db.doc("clientes/" + c.id).update({
+            accionados: firebase.firestore.FieldValue.arrayUnion.apply(null, items),
+            historial: [{
+              fecha: Date.now(),
+              usuario: quienSoy(),
+              cambios: items.map(
+                function (it) {
+
+                  return "Producto accionado: " + it.producto + " x" + it.cantidad +
+                    ", vence el " + fmtDate(it.vence) + ", " + it.descuento + "% de descuento (autorizó " + (it.autorizaNombre || "-") + ")";
+
+                }
+              )
+            }]
+              .concat(actual.historial || [])
+              .slice(0, HISTORIAL_MAX)
+          });
+
+        }
+      )
+
+      .then(
+        function () {
+
+          showToast(plural(filas.length, "producto accionado guardado", "productos accionados guardados") + ".");
+
+          return true;
+
+        }
+      )
+
+      .catch(
+        function (err) {
+
+          console.error(err);
+
+          showToast("No se pudieron guardar los productos accionados. Revisá tu conexión.");
+
+          return false;
+
+        }
+      );
+
+  }
+
+
+
+  /* cierre de la reposición con la tabla de accionados ya completada */
+  function reposicionConAccionados(c, r, lugar) {
+
+    return marcarReposicion(c.id, r.valor, lugar, r.nota).then(
+      function (ok) {
+
+        if (!ok || !r.accionados || !r.accionados.length) {
+
+          return ok;
+
+        }
+
+        return guardarAccionados(c, r.accionados, "reposicion").then(function () { return ok; });
+
+      }
+    );
+
+  }
+
+
+
+  /* desde la ficha del cliente (vendedor, admin, supervisor, promotor) */
+  function cargarAccionadosDe(clientId) {
+
+    var c = clientePorId(clientId);
+
+    if (!c) {
+
+      return;
+
+    }
+
+    pedirAccionados(c, {}).then(
+      function (filas) {
+
+        if (filas && filas.length) {
+
+          guardarAccionados(c, filas, "ficha");
+
+        }
+
+      }
+    );
+
+  }
+
+
+
+  function eliminarAccionado(clientId, accId) {
+
+    var c = clientePorId(clientId);
+
+    if (!c || !state.canEdit || !state.db) {
+
+      return;
+
+    }
+
+    var it = (c.accionados || []).find(function (x) { return x.id === accId; });
+
+    if (!it || !confirm("¿Eliminar el producto accionado " + it.producto + " de " + (c.nombre || "este cliente") + "?")) {
+
+      return;
+
+    }
+
+    state.db.doc("clientes/" + clientId).update({
+      accionados: (c.accionados || []).filter(function (x) { return x.id !== accId; }),
+      historial: [{
+        fecha: Date.now(),
+        usuario: quienSoy(),
+        cambios: ["Producto accionado eliminado: " + it.producto + " x" + it.cantidad]
+      }].concat(c.historial || []).slice(0, HISTORIAL_MAX)
+    })
+      .then(
+        function () {
+
+          [it.fotoCantPath, it.fotoVencePath].forEach(
+            function (p) {
+
+              if (p && state.storage) {
+
+                state.storage.ref().child(p).delete().catch(function () {});
+
+              }
+
+            }
+          );
+
+          showToast("Producto accionado eliminado.");
+
+        }
+      )
+      .catch(
+        function () {
+
+          showToast("No se pudo eliminar. Revisá tu conexión.");
+
+        }
+      );
+
+  }
+
+
+
+  function chipVenceAccionado(vence) {
+
+    var dias = daysUntil(vence);
+
+    var col = colorProducto(dias);
+
+    return (
+      '<span class="acc-vence" style="background:' + col.bg + ';border-color:' + col.borde + ';color:' + col.texto + '">' +
+        escapeHtml(vence ? fmtDate(vence) : "-") + '<small>' + escapeHtml(textoVencimiento(dias).split(" · ")[0]) + '</small>' +
+      '</span>'
+    );
+
+  }
+
+
+
+  function fotosAccionadoHtml(it) {
+
+    return (
+      '<span class="acc-thumbs">' +
+        (it.fotoCantUrl ? '<a href="' + escapeHtml(it.fotoCantUrl) + '" target="_blank" rel="noopener" title="Foto de la cantidad"><img src="' + escapeHtml(it.fotoCantUrl) + '" alt="Cantidad" loading="lazy"></a>' : '') +
+        (it.fotoVenceUrl ? '<a href="' + escapeHtml(it.fotoVenceUrl) + '" target="_blank" rel="noopener" title="Foto del vencimiento"><img src="' + escapeHtml(it.fotoVenceUrl) + '" alt="Vencimiento" loading="lazy"></a>' : '') +
+      '</span>'
+    );
+
+  }
+
+
+
+  /* sección en la ficha del cliente */
+  function accionadosFichaHtml(c) {
+
+    var lista = (c.accionados || []).slice().sort(
+      function (a, b) {
+
+        return (a.vence || "").localeCompare(b.vence || "");
+
+      }
+    ).filter(
+      function (it) {
+
+        var d = daysUntil(it.vence);
+
+        return d === null || d >= -PROD_DIAS_BORRADO;
+
+      }
+    );
+
+    return (
+      '<p class="prod-ayuda">Productos con descuento por vencimiento. Cargá la foto de la cantidad, la del vencimiento y quién autorizó el descuento.</p>' +
+      (
+        lista.length
+          ? '<div class="table-wrap"><table class="ops-table acc-tabla"><thead><tr>' +
+              '<th>Vence</th><th>Producto</th><th>Cant.</th><th>Desc.</th><th>Autorizó</th><th>Cargó</th><th>Fotos</th>' +
+            '</tr></thead><tbody>' +
+            lista.map(
+              function (it) {
+
+                return (
+                  '<tr>' +
+                    '<td>' + chipVenceAccionado(it.vence) + '</td>' +
+                    '<td>' + escapeHtml(it.producto) + '</td>' +
+                    '<td>' + escapeHtml(String(it.cantidad)) + '</td>' +
+                    '<td><strong>' + escapeHtml(String(it.descuento)) + '%</strong></td>' +
+                    '<td>' + escapeHtml(it.autorizaNombre || "-") + '</td>' +
+                    '<td>' + escapeHtml((it.porNombre || "-") + (it.fecha ? " · " + fmtDate(it.fecha) : "")) + '</td>' +
+                    '<td>' + fotosAccionadoHtml(it) + '</td>' +
+                  '</tr>'
+                );
+
+              }
+            ).join("") +
+            '</tbody></table></div>'
+          : ''
+      ) +
+      '<button type="button" class="btn btn-primary acc-cargar" data-acc-cargar="' + escapeHtml(c.id) + '">+ Cargar productos accionados</button>'
+    );
+
+  }
+
+
+
+  /* ---------- pestaña "Accionados" (administrador y supervisor) ---------- */
+
+  function todosLosAccionados() {
+
+    var out = [];
+
+    state.clients.forEach(
+      function (c) {
+
+        (c.accionados || []).forEach(
+          function (it) {
+
+            out.push({ c: c, it: it, dias: daysUntil(it.vence) });
+
+          }
+        );
+
+      }
+    );
+
+    return out.sort(
+      function (a, b) {
+
+        return (a.it.vence || "9999").localeCompare(b.it.vence || "9999") || (b.it.at || 0) - (a.it.at || 0);
+
+      }
+    );
+
+  }
+
+
+
+  function abrirAccionados() {
+
+    if (!puede("asignar")) {
+
+      return;
+
+    }
+
+    if (
+      (state.editing || state.creating) &&
+      !confirm("Tenés cambios sin guardar. ¿Querés descartarlos?")
+    ) {
+
+      return;
+
+    }
+
+    resetPendingPhotos();
+
+    state.editing = false;
+
+    state.creating = false;
+
+    state.draft = null;
+
+    state.accionadosView = true;
+
+    render();
+
+    els.mainInner.parentNode.scrollTop = 0;
+
+  }
+
+
+
+  function accionadosFiltrados() {
+
+    var buscar = normalizarTexto(state.accBuscar || "");
+
+    return todosLosAccionados().filter(
+      function (x) {
+
+        if (state.accEstado === "vigentes" && x.dias !== null && x.dias < 0) {
+
+          return false;
+
+        }
+
+        if (state.accEstado === "pronto" && !(x.dias !== null && x.dias >= 0 && x.dias <= 7)) {
+
+          return false;
+
+        }
+
+        if (state.accEstado === "vencidos" && !(x.dias !== null && x.dias < 0)) {
+
+          return false;
+
+        }
+
+        if (buscar) {
+
+          var txt = normalizarTexto(
+            [x.c.nombre, x.c.razonSocial, x.c.codigo, x.it.producto, x.it.autorizaNombre, x.it.porNombre].join(" ")
+          );
+
+          if (txt.indexOf(buscar) === -1) {
+
+            return false;
+
+          }
+
+        }
+
+        return true;
+
+      }
+    );
+
+  }
+
+
+
+  function renderAccionados(forzar) {
+
+    var vista = els.mainInner.querySelector(".acc-view");
+
+    if (
+      !forzar && vista && document.activeElement && vista.contains(document.activeElement) &&
+      document.activeElement.matches("input[type=search]")
+    ) {
+
+      return;
+
+    }
+
+    var scroll = els.mainInner.parentNode.scrollTop;
+
+    var todos = todosLosAccionados();
+
+    var vigentes = todos.filter(function (x) { return x.dias === null || x.dias >= 0; });
+
+    var pronto = vigentes.filter(function (x) { return x.dias !== null && x.dias <= 7; });
+
+    var unidades = vigentes.reduce(function (s, x) { return s + (Number(x.it.cantidad) || 0); }, 0);
+
+    var lista = accionadosFiltrados();
+
+    els.mainInner.classList.add("wide");
+
+    els.mainInner.innerHTML =
+      '<div class="ops-view acc-view">' +
+        '<div class="dash-head"><div>' +
+          '<h1 class="dash-title">Productos accionados</h1>' +
+          '<p class="dash-sub">Productos por vencer que están con descuento en los clientes. Los cargan los promotores al cerrar la reposición y los vendedores desde la ficha del cliente.</p>' +
+        '</div>' +
+          '<button type="button" class="btn btn-ghost" data-acc-excel="1">Descargar Excel</button>' +
+        '</div>' +
+        '<div class="acc-resumen">' +
+          '<div class="acc-tile"><strong>' + vigentes.length + '</strong><span>En descuento (sin vencer)</span></div>' +
+          '<div class="acc-tile acc-tile-alerta"><strong>' + pronto.length + '</strong><span>Vencen en 7 días o menos</span></div>' +
+          '<div class="acc-tile"><strong>' + unidades + '</strong><span>Unidades en descuento</span></div>' +
+          '<div class="acc-tile"><strong>' + (todos.length - vigentes.length) + '</strong><span>Ya vencidos</span></div>' +
+        '</div>' +
+        '<div class="prom-filtros">' +
+          '<input type="search" id="accBuscar" placeholder="Buscar cliente, producto, quién autorizó…" value="' + escapeHtml(state.accBuscar) + '">' +
+          '<select class="grupo-select" id="accEstado" aria-label="Estado">' +
+            [["vigentes", "Sin vencer"], ["pronto", "Vencen en 7 días o menos"], ["vencidos", "Vencidos"], ["todos", "Todos"]].map(
+              function (o) {
+
+                return '<option value="' + o[0] + '"' + (state.accEstado === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+
+              }
+            ).join("") +
+          '</select>' +
+        '</div>' +
+        (
+          lista.length
+            ? '<div class="table-wrap"><table class="ops-table acc-tabla"><thead><tr>' +
+                '<th>Vence</th><th>Cliente</th><th>Producto</th><th>Cant.</th><th>Desc.</th><th>Autorizó</th><th>Cargó</th><th>Fotos</th>' +
+                (state.canEdit ? '<th></th>' : '') +
+              '</tr></thead><tbody>' +
+              lista.map(
+                function (x) {
+
+                  var it = x.it;
+
+                  return (
+                    '<tr>' +
+                      '<td>' + chipVenceAccionado(it.vence) + '</td>' +
+                      '<td><button type="button" class="link-btn" data-acc-cliente="' + escapeHtml(x.c.id) + '">' +
+                        (x.c.codigo ? '#' + escapeHtml(String(x.c.codigo)) + ' ' : '') + escapeHtml(x.c.nombre || "-") +
+                      '</button></td>' +
+                      '<td>' + escapeHtml(it.producto) + '</td>' +
+                      '<td>' + escapeHtml(String(it.cantidad)) + '</td>' +
+                      '<td><strong>' + escapeHtml(String(it.descuento)) + '%</strong></td>' +
+                      '<td>' + escapeHtml(it.autorizaNombre || "-") + '</td>' +
+                      '<td>' + escapeHtml((it.porNombre || "-") + (it.fecha ? " · " + fmtDate(it.fecha) : "")) + '</td>' +
+                      '<td>' + fotosAccionadoHtml(it) + '</td>' +
+                      (
+                        state.canEdit
+                          ? '<td><button type="button" class="acc-quitar" data-acc-del="' + escapeHtml(it.id) + '" data-acc-del-cliente="' + escapeHtml(x.c.id) + '" title="Eliminar" aria-label="Eliminar">&times;</button></td>'
+                          : ''
+                      ) +
+                    '</tr>'
+                  );
+
+                }
+              ).join("") +
+              '</tbody></table></div>'
+            : '<p class="dash-sub">' + (todos.length ? 'No hay productos accionados con esos filtros.' : 'Todavía no se cargaron productos accionados.') + '</p>'
+        ) +
+      '</div>';
+
+    els.mainInner.parentNode.scrollTop = scroll;
+
+    var inputBuscar = document.getElementById("accBuscar");
+
+    var espera = null;
+
+    inputBuscar.addEventListener(
+      "input",
+      function () {
+
+        clearTimeout(espera);
+
+        espera = setTimeout(
+          function () {
+
+            state.accBuscar = inputBuscar.value;
+
+            renderAccionados(true);
+
+            var b = document.getElementById("accBuscar");
+
+            b.focus();
+
+            b.setSelectionRange(b.value.length, b.value.length);
+
+          },
+          250
+        );
+
+      }
+    );
+
+    document.getElementById("accEstado").addEventListener(
+      "change",
+      function (e) {
+
+        state.accEstado = e.target.value;
+
+        renderAccionados(true);
+
+      }
+    );
+
+    els.mainInner.querySelector(".acc-view").addEventListener(
+      "click",
+      function (e) {
+
+        var b;
+
+        if ((b = e.target.closest("[data-acc-del]"))) {
+
+          eliminarAccionado(b.getAttribute("data-acc-del-cliente"), b.getAttribute("data-acc-del"));
+
+        } else if ((b = e.target.closest("[data-acc-cliente]"))) {
+
+          var id = b.getAttribute("data-acc-cliente");
+
+          resetPendingPhotos();
+
+          state.editing = false;
+
+          state.creating = false;
+
+          state.draft = null;
+
+          state.selectedId = id;
+
+          render();
+
+          var sec = document.getElementById("seccionAccionados");
+
+          if (sec) {
+
+            sec.scrollIntoView({ block: "start" });
+
+          }
+
+        } else if (e.target.closest("[data-acc-excel]")) {
+
+          excelAccionados();
+
+        }
+
+      }
+    );
+
+  }
+
+
+
+  function excelAccionados() {
+
+    var lista = accionadosFiltrados();
+
+    if (!lista.length) {
+
+      showToast("No hay productos accionados para descargar.");
+
+      return;
+
+    }
+
+    loadScript(XLSX_URL)
+      .then(
+        function () {
+
+          var filas = [
+            ["Vence", "Días", "Número", "Cliente", "Producto", "Cantidad", "Descuento %", "Autorizó", "Cargó", "Fecha de carga", "Foto cantidad", "Foto vencimiento"]
+          ].concat(
+            lista.map(
+              function (x) {
+
+                var it = x.it;
+
+                return [
+                  it.vence ? fmtDate(it.vence) : "", x.dias === null ? "" : x.dias, x.c.codigo || "", x.c.nombre || "",
+                  it.producto, it.cantidad, it.descuento, it.autorizaNombre || "", it.porNombre || "",
+                  it.fecha ? fmtDate(it.fecha) : "", it.fotoCantUrl || "", it.fotoVenceUrl || ""
+                ];
+
+              }
+            )
+          );
+
+          var libro = XLSX.utils.book_new();
+
+          XLSX.utils.book_append_sheet(libro, XLSX.utils.aoa_to_sheet(filas), "Accionados");
+
+          XLSX.writeFile(libro, "productos-accionados-" + hoyIso() + ".xlsx");
+
+        }
+      )
+      .catch(
+        function () {
+
+          showToast("No se pudo generar el Excel. Revisá tu conexión.");
+
+        }
+      );
+
+  }
+
+
+
+  /* ========================================================
      ROLES EN LA PANTALLA DE USUARIOS
   ======================================================== */
 
@@ -38263,7 +39326,7 @@ body[data-vista="manual"] #avisoBar {
       state.pestana !== "clientes" &&
       !state.manualView &&
       /* el supervisor puede estar en Operaciones, Tarjetero o Tareas */
-      !(rol === "supervisor" && (state.opsView || state.tarjeteroView || state.tareasView || state.promotoresView))
+      !(rol === "supervisor" && (state.opsView || state.tarjeteroView || state.tareasView || state.promotoresView || state.accionadosView))
     );
 
   }
@@ -38276,6 +39339,8 @@ body[data-vista="manual"] #avisoBar {
       ? "manual"
       : state.promotoresView
       ? "promotores"
+      : state.accionadosView
+      ? "accionados"
       : state.opsView
       ? "operaciones"
       : state.tarjeteroView
@@ -38304,13 +39369,13 @@ body[data-vista="manual"] #avisoBar {
 
     var lista =
       rol === "admin"
-        ? [["clientes", "Clientes"], ["operaciones", "Operaciones"], ["tarjetero", "Tarjetero"], ["tareas", "Tareas"], ["manual", "Manual"], ["promotores", "Promotores"]]
+        ? [["clientes", "Clientes"], ["operaciones", "Operaciones"], ["tarjetero", "Tarjetero"], ["tareas", "Tareas"], ["manual", "Manual"], ["promotores", "Promotores"], ["accionados", "Accionados"]]
         : rol === "camionero"
           ? [["ruta", "Mi ruta de entregas"], ["clientes", "Clientes"]]
           : rol === "reponedor"
             ? [["ruta", "Mi ruta de reposición"], ["clientes", "Clientes"], ["manual", "Manual"]]
             : rol === "supervisor"
-              ? [["ruta", "Mi ruta de reposición"], ["clientes", "Clientes"], ["operaciones", "Operaciones"], ["tarjetero", "Tarjetero"], ["tareas", "Tareas"], ["manual", "Manual"], ["promotores", "Promotores"]]
+              ? [["ruta", "Mi ruta de reposición"], ["clientes", "Clientes"], ["operaciones", "Operaciones"], ["tarjetero", "Tarjetero"], ["tareas", "Tareas"], ["manual", "Manual"], ["promotores", "Promotores"], ["accionados", "Accionados"]]
               : [];
 
 
@@ -38402,6 +39467,16 @@ body[data-vista="manual"] #avisoBar {
     if (p === "manual") {
 
       abrirManual();
+
+      return;
+
+    }
+
+
+    /* productos accionados (administrador y supervisor) */
+    if (p === "accionados") {
+
+      abrirAccionados();
 
       return;
 
@@ -41159,6 +42234,35 @@ body[data-vista="manual"] #avisoBar {
 
         if (!r) {
 
+          return null;
+
+        }
+
+
+        /* antes de cerrar: tabla de productos accionados */
+        return pedirAccionados(c, { obligatorio: true }).then(
+          function (filas) {
+
+            if (filas === null) {
+
+              return null;
+
+            }
+
+
+            r.accionados = filas;
+
+            return r;
+
+          }
+        );
+
+      }
+    ).then(
+      function (r) {
+
+        if (!r) {
+
           return;
 
         }
@@ -41169,7 +42273,7 @@ body[data-vista="manual"] #avisoBar {
 
         if (esAdmin) {
 
-          marcarReposicion(c.id, r.valor, null, r.nota).then(
+          reposicionConAccionados(c, r, null).then(
             function (ok) {
 
               if (!ok) {
@@ -41205,7 +42309,7 @@ body[data-vista="manual"] #avisoBar {
               }
 
 
-              return marcarReposicion(c.id, r.valor, lugar, r.nota);
+              return reposicionConAccionados(c, r, lugar);
 
             },
             function (err) {
