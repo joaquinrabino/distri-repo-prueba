@@ -19529,6 +19529,11 @@ span.acc-nc{cursor:default}
           '<span id="pdfBtnText">Descargar PDF</span>' +
 
         '</button>' +
+        /* cualquier usuario puede cargar accionados, haya visita o no */
+        '<button type="button" class="btn btn-primary" data-acc-cargar="' + escapeHtml(c.id) + '" ' +
+          'title="Cargar productos accionados (en descuento por vencimiento) en este cliente">' +
+          '+ Accionados' +
+        '</button>' +
 
         (
           state.canEdit
