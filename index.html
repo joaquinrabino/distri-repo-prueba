@@ -47123,6 +47123,10 @@ span.acc-nc{cursor:default}
       frecuencia: texto(data.frecuencia),
       prioridad: Number(data.prioridad) >= 1 && Number(data.prioridad) <= 5 ? Number(data.prioridad) : null,
       tiempoAsignado: Number(data.tiempoAsignado) > 0 ? Number(data.tiempoAsignado) : null,
+      /* productos accionados (en descuento por vencimiento) */
+      accionados: Array.isArray(data.accionados)
+        ? data.accionados.filter(function (a) { return a && a.id && a.producto; })
+        : [],
       horario: h ? { texto: texto(h.texto), desde: texto(h.desde), hasta: texto(h.hasta) } : null,
       importacion: data.importacion && data.importacion.at ? data.importacion : null,
       tareasHechas: Array.isArray(data.tareasHechas)
@@ -47424,6 +47428,13 @@ span.acc-nc{cursor:default}
     if ((b.productos || []).length) {
 
       out.productos = unirListas(a.productos, b.productos, "id");
+
+    }
+
+
+    if ((b.accionados || []).length) {
+
+      out.accionados = unirListas(a.accionados, b.accionados, "id");
 
     }
 
