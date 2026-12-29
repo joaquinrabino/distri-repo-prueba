@@ -12749,6 +12749,21 @@ span.acc-nc{cursor:default}
   .client-list::-webkit-scrollbar-thumb { background: var(--border-strong, #c9c2d9); border-radius: 8px; }
   .client-list::-webkit-scrollbar-track { background: transparent; }
 }
+.op-chip.op-credito{background:#eef2ff;color:#3730a3;border:1px solid #c7d2fe}
+.op-credito-txt{color:#3730a3;font-weight:600}
+.docs-lista{list-style:none;margin:8px 0 0;padding:0;display:flex;flex-direction:column;gap:4px;font-size:.85rem}
+.docs-lista li,.doc-check{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:5px 8px;border:1px solid var(--border,#e5e5e5);border-radius:8px;background:var(--surface,#fff)}
+.docs-lista .doc-txt,.doc-check .doc-txt{flex:1;min-width:0}
+.doc-imp{font-weight:700;white-space:nowrap}
+.doc-tipo{font-size:.72rem;font-weight:700;padding:1px 6px;border-radius:6px;white-space:nowrap}
+.doc-contado{background:#e8f5e9;color:#1b5e20}
+.doc-credito{background:#eef2ff;color:#3730a3}
+.doc-nc{background:#fff3e0;color:#9a4d00}
+.doc-rech{background:#fdecea;color:#b3261e}
+.docs-lista li.doc-rechazado{opacity:.75;text-decoration:line-through}
+.docs-check{display:flex;flex-direction:column;gap:6px;margin:10px 0;max-height:50vh;overflow:auto}
+.doc-check{cursor:pointer;font-size:.95rem;padding:10px}
+.doc-check input{width:20px;height:20px;flex:none}
 </style>
 </head>
 
@@ -32681,12 +32696,13 @@ span.acc-nc{cursor:default}
 
       clave = "pendiente_reposicion";
 
-      label = e.entrega ? "Mercadería entregada · pendiente de reposición" : "";
-
+      label = e.entrega ? (e.entrega.parcial ? "Entrega parcial" : "Mercadería entregada") + " · pendiente de reposición" : "";
     } else {
-
       clave = "entregado";
-
+      if (e.entrega && e.entrega.parcial) {
+        label = "Entrega parcial · rechazó " + (e.entrega.docsRechazados || []).length + " de " +
+          ((e.entrega.docsRechazados || []).length + (e.entrega.docsRecibidos || []).length) + " boletas";
+      }
     }
 
 
@@ -34155,7 +34171,8 @@ span.acc-nc{cursor:default}
 
   /* resultado: entregado | cerrado | no_recibio | otro_momento */
 
-  function finalizarEntrega(clientId, resultado) {
+  /* docsSel (opcional): { parcial, recibidos, rechazados } de elegirDocsEntrega */
+  function finalizarEntrega(clientId, resultado, docsSel) {
 
     var c = clientePorId(clientId);
 
@@ -34211,8 +34228,17 @@ span.acc-nc{cursor:default}
           delete e.llegada;
 
         } else if (resultado === "entregado") {
-
           e.entrega = Object.assign({ resultado: "entregado", llegadaAt: llegadaAt }, f);
+          if (docsSel && docsSel.parcial) {
+            var suma = function (l) {
+              return Math.round(l.reduce(function (s, d) { return s + (Number(d.importe) || 0); }, 0) * 100) / 100;
+            };
+            e.entrega.parcial = true;
+            e.entrega.docsRecibidos = docsSel.recibidos;
+            e.entrega.docsRechazados = docsSel.rechazados;
+            e.entrega.importeEntregado = suma(docsSel.recibidos);
+            e.entrega.importeRechazado = suma(docsSel.rechazados);
+          }
 
         } else {
 
@@ -34252,7 +34278,9 @@ span.acc-nc{cursor:default}
       {
         fecha: hoyIso(),
         tipo: resultado === "entregado" ? "entrega" : resultado === "otro_momento" ? "postergado" : "no_entrega",
-        detalle: resultado,
+        detalle: resultado === "entregado" && docsSel && docsSel.parcial
+          ? "parcial: rechazó " + docsSel.rechazados.length + " de " + (docsSel.rechazados.length + docsSel.recibidos.length) + " boletas"
+          : resultado,
         at: f.at,
         porId: f.porId,
         porNombre: f.porNombre
@@ -34264,7 +34292,7 @@ span.acc-nc{cursor:default}
 
           showToast(
             resultado === "entregado"
-              ? "Entrega registrada a las " + horaDe(f.at) + "."
+              ? (docsSel && docsSel.parcial ? "Entrega parcial registrada a las " : "Entrega registrada a las ") + horaDe(f.at) + "."
               : resultado === "otro_momento"
                 ? "Lo pasamos al final de la ruta."
                 : "Registrado: " + RESULTADOS_ENTREGA[resultado].label + "."
@@ -40143,15 +40171,10 @@ span.acc-nc{cursor:default}
 
         total += importeHoy(c);
 
-        totalCobrar += cobrarHoy(c) || 0;
-
-
+        totalCobrar += montoCobrarHoy(c);
         if (est.entrega) {
-
-          entregadoPlata += importeHoy(c);
-
-          cobrado += cobrarHoy(c) || 0;
-
+          entregadoPlata += est.entrega.parcial && est.entrega.importeEntregado !== undefined ? est.entrega.importeEntregado : importeHoy(c);
+          cobrado += montoCobradoHoy(c);
         }
 
       }
@@ -40237,7 +40260,7 @@ span.acc-nc{cursor:default}
                 eta: r.plan.llegadas[c.id],
                 tarde: r.plan.tarde[c.id],
                 importe: importeHoy(c),
-                cobrar: cobrarHoy(c)
+                cobro: cobroTextoHoy(c)
               });
 
             }
@@ -40256,7 +40279,7 @@ span.acc-nc{cursor:default}
                 reordenar: true,
                 detalle: "Postergado a las " + horaDe(p.at) + (p.veces > 1 ? " (" + p.veces + " veces)" : ""),
                 importe: importeHoy(c),
-                cobrar: cobrarHoy(c)
+                cobro: cobroTextoHoy(c)
               });
 
             }
@@ -40350,7 +40373,7 @@ span.acc-nc{cursor:default}
       eta: e.llegada ? null : r.plan.llegadas[c.id],
       tarde: e.llegada ? 0 : r.plan.tarde[c.id],
       importe: importeHoy(c),
-      extra: cobrarHoy(c) ? '<span class="op-chip op-cobrar">&#128181; Cobrar ' + plata(cobrarHoy(c)) + '</span>' : "",
+      extra: cobroChipHoy(c) + docsListaHtml(docsHoy(c)),
       acciones: acciones
     });
 
@@ -41619,7 +41642,7 @@ span.acc-nc{cursor:default}
         opts.eta !== null && opts.eta !== undefined ? "llegada ≈ " + deMinutos(opts.eta) : "",
         p <= 2 ? "prioridad " + p : "",
         opts.importe ? plata(opts.importe) : "",
-        opts.cobrar ? "cobrar " + plata(opts.cobrar) : ""
+        opts.cobro || ""
       ].filter(Boolean).join(" · ");
 
 
@@ -42291,9 +42314,20 @@ span.acc-nc{cursor:default}
       marcarLlegada(c.id).then(reactivar);
 
     } else if (op === "fin-entrega") {
-
       var resultado =
         el.getAttribute("data-resultado");
+      /* con varias boletas: recibió todo o entrega parcial */
+      if (resultado === "entregado" && docsHoy(c).length >= 2) {
+        elegirDocsEntrega(c, docsHoy(c)).then(
+          function (sel) {
+            if (sel) {
+              el.disabled = true;
+              finalizarEntrega(c.id, resultado, sel).then(reactivar);
+            }
+          }
+        );
+        return true;
+      }
 
 
       confirmarAccion(
@@ -43549,7 +43583,15 @@ span.acc-nc{cursor:default}
 
                   var entregaTxt =
                     f.entrega
-                      ? '<strong>' + horaDe(f.entrega.at) + '</strong><br><small>' + escapeHtml(f.entrega.porNombre) + '</small>'
+                      ? '<strong>' + horaDe(f.entrega.at) + '</strong><br><small>' + escapeHtml(f.entrega.porNombre) + '</small>' +
+                        (
+                          f.entrega.parcial
+                            ? '<details class="docs-det"><summary class="op-rojo">Parcial: ' + plural((f.entrega.docsRechazados || []).length, "boleta rechazada", "boletas rechazadas") +
+                                ' (' + plata(f.entrega.importeRechazado || 0) + ')</summary>' +
+                                docsListaHtml((f.entrega.docsRecibidos || []).concat(f.entrega.docsRechazados || []), f.entrega.docsRechazados) +
+                              '</details>'
+                            : ''
+                        )
                       : f.noEntrega
                         ? '<strong class="op-rojo">' + escapeHtml((RESULTADOS_ENTREGA[f.noEntrega.motivo] || {}).label || "No entregado") + '</strong><br><small>' + horaDe(f.noEntrega.at) + ' · ' + escapeHtml(f.noEntrega.porNombre) + '</small>'
                         : f.postergado
@@ -49704,13 +49746,312 @@ span.acc-nc{cursor:default}
   /* Cuánto tiene que cobrar hoy el camionero en este cliente (si vino en la ruta) */
 
   function cobrarHoy(c) {
+    var pl = enPlanHoy(c);
+    var v = pl && pl.entrada.cobros ? pl.entrada.cobros[c.id] : null;
+    return v === null || v === undefined ? null : Number(v) || 0;
+  }
+
+
+
+  /* ---------- boletas y forma de pago ----------
+     Cada documento del PDF: { texto, importe, tipo: contado | credito | nc | "" } */
+
+  function tipoDocumento(texto) {
+
+    var t = normalizarTexto(texto || "");
+
+    if (/nota de cr|\bn\.? ?c\.?\b|devoluc/.test(t)) {
+
+      return "nc";
+
+    }
+
+    if (/contado|ticket|\bcdo\b|\bctdo\b/.test(t)) {
+
+      return "contado";
+
+    }
+
+    if (/credito|\bcred\b|\bcr\b/.test(t)) {
+
+      return "credito";
+
+    }
+
+    return "";
+
+  }
+
+
+
+  /* boletas que lleva hoy el camionero a este cliente */
+  function docsHoy(c) {
 
     var pl = enPlanHoy(c);
 
-    var v = pl && pl.entrada.cobros ? pl.entrada.cobros[c.id] : null;
+    var d = pl && pl.entrada.documentos ? pl.entrada.documentos[c.id] : null;
+
+    return Array.isArray(d) ? d : [];
+
+  }
 
 
-    return v === null || v === undefined ? null : Number(v) || 0;
+
+  /* cuánto cobra en mano: solo si hay boletas contado (o, sin el
+     detalle de boletas, si el archivo traía "a cobrar") */
+  function montoCobrar(docs, cobrar) {
+
+    if (docs.length) {
+
+      var contado = docs.filter(function (d) { return d.tipo === "contado"; });
+
+      if (!contado.length) {
+
+        return 0;
+
+      }
+
+      return cobrar ? cobrar : contado.reduce(function (s, d) { return s + (Number(d.importe) || 0); }, 0);
+
+    }
+
+    return cobrar || 0;
+
+  }
+
+
+
+  function montoCobrarHoy(c) {
+
+    return montoCobrar(docsHoy(c), cobrarHoy(c));
+
+  }
+
+
+
+  /* lo que se cobró en una entrega parcial: solo las boletas contado recibidas */
+  function montoCobradoHoy(c) {
+
+    var e = estadoGuardado(c).entrega;
+
+    if (e && e.parcial && Array.isArray(e.docsRecibidos)) {
+
+      return e.docsRecibidos
+        .filter(function (d) { return d.tipo === "contado"; })
+        .reduce(function (s, d) { return s + (Number(d.importe) || 0); }, 0);
+
+    }
+
+    return montoCobrarHoy(c);
+
+  }
+
+
+
+  /* "Cobrar $ X" solo si es contado; si no, "Factura crédito" */
+  function cobroChipHtml(docs, cobrar) {
+
+    var monto = montoCobrar(docs, cobrar);
+
+    if (monto) {
+
+      return '<span class="op-chip op-cobrar">&#128181; Cobrar ' + plata(monto) + '</span>';
+
+    }
+
+    return '<span class="op-chip op-credito">&#129534; Factura crédito</span>';
+
+  }
+
+
+
+  function cobroChipHoy(c) {
+
+    return enPlanHoy(c) ? cobroChipHtml(docsHoy(c), cobrarHoy(c)) : "";
+
+  }
+
+
+
+  function cobroTextoHoy(c) {
+
+    if (!enPlanHoy(c)) {
+
+      return "";
+
+    }
+
+    var monto = montoCobrarHoy(c);
+
+    return monto ? "cobrar " + plata(monto) : "factura crédito";
+
+  }
+
+
+
+  function cobroDeFilaHtml(cid) {
+
+    var docs = docsDeFila(cid);
+
+    var cob = cobrarDeFila(cid);
+
+    if (!docs.length && cob === null) {
+
+      return "";
+
+    }
+
+    var monto = montoCobrar(docs, cob);
+
+    return monto ? plata(monto) : '<small class="op-credito-txt">Factura crédito</small>';
+
+  }
+
+
+
+  var TIPO_DOC_TXT = { contado: "Contado", credito: "Crédito", nc: "Nota de crédito" };
+
+
+
+  /* lista de boletas (con su importe y si es contado o crédito) */
+  function docsListaHtml(docs, rechazados) {
+
+    if (!docs || !docs.length) {
+
+      return "";
+
+    }
+
+    var fuera = (rechazados || []).map(function (d) { return d.texto + "|" + d.importe; });
+
+    return (
+      '<ul class="docs-lista">' +
+        docs.map(
+          function (d) {
+
+            var rech = fuera.indexOf(d.texto + "|" + d.importe) !== -1;
+
+            return (
+              '<li class="' + (rech ? "doc-rechazado" : "") + '">' +
+                '<span class="doc-txt">' + escapeHtml(d.texto || "Documento") + '</span>' +
+                (d.tipo ? '<span class="doc-tipo doc-' + d.tipo + '">' + TIPO_DOC_TXT[d.tipo] + '</span>' : '') +
+                '<span class="doc-imp">' + plata(Number(d.importe) || 0) + '</span>' +
+                (rech ? '<span class="doc-tipo doc-rech">Rechazada</span>' : '') +
+              '</li>'
+            );
+
+          }
+        ).join("") +
+      '</ul>'
+    );
+
+  }
+
+
+
+  /* Al entregar con 2 o más boletas: recibió todo o marcar cuáles recibió
+     → resuelve { parcial:false } | { parcial:true, recibidos:[docs], rechazados:[docs] } | null */
+  function elegirDocsEntrega(c, docs) {
+
+    return new Promise(
+      function (resolve) {
+
+        var bd = document.createElement("div");
+
+        bd.className = "modal-backdrop op-confirm";
+
+        bd.innerHTML =
+          '<div class="modal-card" role="dialog" aria-modal="true">' +
+            '<h2 class="modal-title">Entrega · ' + escapeHtml(c.nombre || "este local") + '</h2>' +
+            '<p class="modal-sub">Lleva ' + plural(docs.length, "boleta", "boletas") + '. Si recibió todo, tocá «Recibió todo». ' +
+              'Si rechazó alguna, destildá las que <b>no</b> recibió y guardá la entrega parcial.</p>' +
+            '<div class="docs-check">' +
+              docs.map(
+                function (d, i) {
+
+                  return (
+                    '<label class="doc-check">' +
+                      '<input type="checkbox" data-doc-i="' + i + '" checked>' +
+                      '<span class="doc-txt">' + escapeHtml(d.texto || "Documento " + (i + 1)) + '</span>' +
+                      (d.tipo ? '<span class="doc-tipo doc-' + d.tipo + '">' + TIPO_DOC_TXT[d.tipo] + '</span>' : '') +
+                      '<span class="doc-imp">' + plata(Number(d.importe) || 0) + '</span>' +
+                    '</label>'
+                  );
+
+                }
+              ).join("") +
+            '</div>' +
+            '<p class="clave-nueva-error" hidden></p>' +
+            '<div class="op-confirm-botones">' +
+              '<button type="button" class="btn op-btn-grande op-btn-ok" data-doc-todo="1">&#10003; Recibió todo</button>' +
+              '<button type="button" class="btn btn-primary op-btn-grande" data-doc-parcial="1">Guardar entrega parcial</button>' +
+              '<button type="button" class="btn btn-ghost op-btn-grande op-cancelar" data-doc-no="1">Cancelar</button>' +
+            '</div>' +
+          '</div>';
+
+        document.body.appendChild(bd);
+
+        var error = bd.querySelector(".clave-nueva-error");
+
+        var cerrar = function (v) {
+
+          bd.remove();
+
+          resolve(v);
+
+        };
+
+        bd.addEventListener(
+          "click",
+          function (e) {
+
+            if (e.target === bd || e.target.closest("[data-doc-no]")) {
+
+              cerrar(null);
+
+            } else if (e.target.closest("[data-doc-todo]")) {
+
+              cerrar({ parcial: false });
+
+            } else if (e.target.closest("[data-doc-parcial]")) {
+
+              var recibidos = [];
+
+              var rechazados = [];
+
+              bd.querySelectorAll("[data-doc-i]").forEach(
+                function (cb) {
+
+                  (cb.checked ? recibidos : rechazados).push(docs[Number(cb.getAttribute("data-doc-i"))]);
+
+                }
+              );
+
+              if (!rechazados.length) {
+
+                error.textContent = "Están todas tildadas: si recibió todo, tocá «Recibió todo».";
+
+                error.hidden = false;
+
+              } else if (!recibidos.length) {
+
+                error.textContent = "No tildaste ninguna: si no recibió nada, cancelá y marcá «No recibió el pedido».";
+
+                error.hidden = false;
+
+              } else {
+
+                cerrar({ parcial: true, recibidos: recibidos, rechazados: rechazados });
+
+              }
+
+            }
+
+          }
+        );
+
+      }
+    );
 
   }
 
@@ -49984,7 +50325,8 @@ span.acc-nc{cursor:default}
             (nombrePendiente && Math.abs(nombrePendiente.y - r.y) <= 8 ? nombrePendiente.s : ""),
           importe: 0,
           cobrar: null,
-          docs: 0
+          docs: 0,
+          documentos: []
         };
 
 
@@ -50008,6 +50350,22 @@ span.acc-nc{cursor:default}
       }
 
 
+      /* descripción del documento del renglón (fecha, tipo y número) */
+      var descDoc =
+        r.items
+          .filter(
+            function (it) {
+
+              return !esPlata(it.s) &&
+                (xFecha !== null ? it.x >= xFecha - 4 : it.x > xCliente + 120) &&
+                (xImporte === null || it.x < xImporte - 50);
+
+            }
+          )
+          .map(function (it) { return it.s; })
+          .join(" ")
+          .trim();
+
       r.items.forEach(
         function (it) {
 
@@ -50016,7 +50374,6 @@ span.acc-nc{cursor:default}
             return;
 
           }
-
 
           if (xCobrar !== null && it.x >= xCobrar + 12) {
 
@@ -50027,6 +50384,13 @@ span.acc-nc{cursor:default}
             actual.importe += numeroPlan(it.s);
 
             actual.docs++;
+
+            /* cada boleta por separado */
+            actual.documentos.push({
+              texto: descDoc || "Documento " + actual.docs,
+              importe: Math.round(numeroPlan(it.s) * 100) / 100,
+              tipo: tipoDocumento(descDoc)
+            });
 
           }
 
@@ -50177,7 +50541,7 @@ span.acc-nc{cursor:default}
             v.clientes.forEach(
               function (c) {
 
-                datos.push([c.codigo, c.nombre, v.repartidor || v.ruta, c.importe, c.cobrar === null ? "" : c.cobrar, v.viaje]);
+                datos.push([c.codigo, c.nombre, v.repartidor || v.ruta, c.importe, c.cobrar === null ? "" : c.cobrar, v.viaje, c.documentos || []]);
 
               }
             );
@@ -50200,7 +50564,7 @@ span.acc-nc{cursor:default}
         return {
           titulos: ["Número de cliente", "Nombre", "Repartidor", "Importe", "A cobrar", "Viaje"],
           datos: datos,
-          columnas: { codigo: 0, nombre: 1, camionero: 2, importe: 3, cobrar: 4 },
+          columnas: { codigo: 0, nombre: 1, camionero: 2, importe: 3, cobrar: 4, docs: 6 },
           archivo: archivos.map(function (a) { return a.name; }).join(", "),
           viajes: viajes,
           fechaSugerida: fechas[0] || ""
@@ -50570,6 +50934,7 @@ span.acc-nc{cursor:default}
             horario: desde || hasta ? { desde: desde || "", hasta: hasta || "", texto: String(texto || "") } : null,
             importe: numeroPlan(importe),
             cobrar: val(f, "cobrar") === "" ? null : numeroPlan(val(f, "cobrar")),
+            documentos: Array.isArray(val(f, "docs")) ? val(f, "docs") : [],
             camionero: usuarioDeTexto(val(f, "camionero"), "camionero") || "",
             camioneroTexto: String(val(f, "camionero") || ""),
             reponedor: usuarioDeTexto(val(f, "reponedor"), "reponedor") || "",
@@ -50948,8 +51313,8 @@ span.acc-nc{cursor:default}
                             : '—'
                         ) +
                       '</td>' +
-                      '<td>' + (importeDeFila(c.id) ? plata(importeDeFila(c.id)) : '') + '</td>' +
-                      '<td>' + (cobrarDeFila(c.id) !== null ? plata(cobrarDeFila(c.id)) : '') + '</td>' +
+                      '<td>' + (importeDeFila(c.id) ? plata(importeDeFila(c.id)) : '') + docsListaHtml(docsDeFila(c.id)) + '</td>' +
+                      '<td>' + cobroDeFilaHtml(c.id) + '</td>' +
                       '<td class="plan-mover">' +
                         '<button type="button" class="btn btn-ghost ruta-mover" data-plan-mover="arriba" data-cam="' + escapeHtml(cam) + '" data-cliente="' + escapeHtml(c.id) + '" aria-label="Subir">&#9650;</button>' +
                         '<button type="button" class="btn btn-ghost ruta-mover" data-plan-mover="abajo" data-cam="' + escapeHtml(cam) + '" data-cliente="' + escapeHtml(c.id) + '" aria-label="Bajar">&#9660;</button>' +
@@ -51101,6 +51466,17 @@ span.acc-nc{cursor:default}
     var f = (state.plan.filas || []).find(function (x) { return x.cid === cid; });
 
     return f && f.cobrar !== null && f.cobrar !== undefined ? f.cobrar : null;
+
+  }
+
+
+
+  /* boletas del cliente en el archivo cargado (solo vienen en el PDF) */
+  function docsDeFila(cid) {
+
+    var f = (state.plan.filas || []).find(function (x) { return x.cid === cid; });
+
+    return f && Array.isArray(f.documentos) ? f.documentos : [];
 
   }
 
@@ -51559,7 +51935,7 @@ span.acc-nc{cursor:default}
         var importes = {};
 
         var cobros = {};
-
+        var documentos = {};
         var reponedores = {};
 
         var horarios = {};
@@ -51593,12 +51969,12 @@ span.acc-nc{cursor:default}
 
 
             var cob = cobrarDeFila(c.id);
-
-
             if (cob !== null) {
-
               cobros[c.id] = cob;
-
+            }
+            var docs = docsDeFila(c.id);
+            if (docs.length) {
+              documentos[c.id] = docs;
             }
 
 
@@ -51624,6 +52000,7 @@ span.acc-nc{cursor:default}
           horarios: horarios,
           importes: importes,
           cobros: cobros,
+          documentos: documentos,
           reponedores: reponedores,
           conReposicion: g.conReposicion,
           etas: etas,
