@@ -12764,6 +12764,8 @@ span.acc-nc{cursor:default}
 .docs-check{display:flex;flex-direction:column;gap:6px;margin:10px 0;max-height:50vh;overflow:auto}
 .doc-check{cursor:pointer;font-size:.95rem;padding:10px}
 .doc-check input{width:20px;height:20px;flex:none}
+.op-chip.op-afavor{background:#e8f5e9;color:#1b5e20;border:1px solid #a5d6a7}
+.op-afavor-txt{color:#1b5e20;font-weight:600}
 </style>
 </head>
 
@@ -25242,20 +25244,14 @@ span.acc-nc{cursor:default}
   /* "35000" → "$ 35.000"; si ya viene con formato se deja igual */
 
   function formatoMonto(m) {
-
     var t =
       String(m || "").trim();
-
-
-    if (/^\d+([.,]\d+)?$/.test(t)) {
-
-      return "$ " + Number(t.replace(",", ".")).toLocaleString("es-UY");
-
+    /* "35000", "35.000", "-35.000", "35.000,50", "(35.000)" o "35.000-" */
+    if (/^\(?-?\$?\s*[\d.]+(,\d+)?\)?-?$/.test(t) && /\d/.test(t)) {
+      var n = numeroPlan(t.replace(/\$|\s/g, ""));
+      return "$ " + n.toLocaleString("es-UY", { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 });
     }
-
-
     return t;
-
   }
 
 
@@ -40171,7 +40167,7 @@ span.acc-nc{cursor:default}
 
         total += importeHoy(c);
 
-        totalCobrar += montoCobrarHoy(c);
+        totalCobrar += aCobrarReal(montoCobrarHoy(c));
         if (est.entrega) {
           entregadoPlata += est.entrega.parcial && est.entrega.importeEntregado !== undefined ? est.entrega.importeEntregado : importeHoy(c);
           cobrado += montoCobradoHoy(c);
@@ -49711,15 +49707,16 @@ span.acc-nc{cursor:default}
   /* Números de plata del sistema: "6.799,00", "-291,00", 1234.5… */
 
   function numeroPlan(v) {
-
     if (typeof v === "number") {
-
       return v;
-
     }
-
-
-    var s = String(v || "").replace(/[^\d,.-]/g, "");
+    var crudo = String(v || "").trim();
+    /* negativos: "-1.234,00", "(1.234,00)" o "1.234,00-" (saldo a favor) */
+    if (/^\(.*\)$/.test(crudo) || /\d-$/.test(crudo)) {
+      var pos = numeroPlan(crudo.replace(/[()]/g, "").replace(/-$/, ""));
+      return pos ? -Math.abs(pos) : 0;
+    }
+    var s = crudo.replace(/[^\d,.-]/g, "");
 
 
     if (!s) {
@@ -49760,21 +49757,29 @@ span.acc-nc{cursor:default}
 
     var t = normalizarTexto(texto || "");
 
-    if (/nota de cr|\bn\.? ?c\.?\b|devoluc/.test(t)) {
+    /* "N/CRE E-FACTURA CRE", "Nota de crédito", "NC" */
+    if (/nota de cr|\bn ?\/? ?cre\b|\bn\.? ?c\.?\b|devoluc/.test(t)) {
 
       return "nc";
 
     }
 
-    if (/contado|ticket|\bcdo\b|\bctdo\b/.test(t)) {
+    if (/contado|\bcdo\b|\bctdo\b/.test(t)) {
 
       return "contado";
 
     }
 
+    /* "E-TICKET CREDITO" es crédito: se mira antes que "ticket" */
     if (/credito|\bcred\b|\bcr\b/.test(t)) {
 
       return "credito";
+
+    }
+
+    if (/ticket/.test(t)) {
+
+      return "contado";
 
     }
 
@@ -49799,7 +49804,15 @@ span.acc-nc{cursor:default}
 
   /* cuánto cobra en mano: solo si hay boletas contado (o, sin el
      detalle de boletas, si el archivo traía "a cobrar") */
+  /* positivo: cobrar en mano · negativo: saldo a favor del cliente (no se cobra) */
   function montoCobrar(docs, cobrar) {
+
+    /* "a cobrar" negativo: el cliente tiene plata a favor, se respeta siempre */
+    if (cobrar !== null && cobrar !== undefined && Number(cobrar) < 0) {
+
+      return Number(cobrar);
+
+    }
 
     if (docs.length) {
 
@@ -49821,6 +49834,23 @@ span.acc-nc{cursor:default}
 
 
 
+  /* lo que suma a "a cobrar" (un saldo a favor no resta, es 0) */
+  function aCobrarReal(monto) {
+
+    return monto > 0 ? monto : 0;
+
+  }
+
+
+
+  function saldoAFavorHtml(monto) {
+
+    return '<span class="op-chip op-afavor">&#8617; Saldo a favor ' + plata(monto) + ' · no cobrar</span>';
+
+  }
+
+
+
   function montoCobrarHoy(c) {
 
     return montoCobrar(docsHoy(c), cobrarHoy(c));
@@ -49836,13 +49866,15 @@ span.acc-nc{cursor:default}
 
     if (e && e.parcial && Array.isArray(e.docsRecibidos)) {
 
-      return e.docsRecibidos
-        .filter(function (d) { return d.tipo === "contado"; })
-        .reduce(function (s, d) { return s + (Number(d.importe) || 0); }, 0);
+      return aCobrarReal(
+        e.docsRecibidos
+          .filter(function (d) { return d.tipo === "contado"; })
+          .reduce(function (s, d) { return s + (Number(d.importe) || 0); }, 0)
+      );
 
     }
 
-    return montoCobrarHoy(c);
+    return aCobrarReal(montoCobrarHoy(c));
 
   }
 
@@ -49852,6 +49884,12 @@ span.acc-nc{cursor:default}
   function cobroChipHtml(docs, cobrar) {
 
     var monto = montoCobrar(docs, cobrar);
+
+    if (monto < 0) {
+
+      return saldoAFavorHtml(monto);
+
+    }
 
     if (monto) {
 
@@ -49883,7 +49921,9 @@ span.acc-nc{cursor:default}
 
     var monto = montoCobrarHoy(c);
 
-    return monto ? "cobrar " + plata(monto) : "factura crédito";
+    return monto < 0
+      ? "saldo a favor " + plata(monto) + " (no cobrar)"
+      : monto ? "cobrar " + plata(monto) : "factura crédito";
 
   }
 
@@ -49903,7 +49943,9 @@ span.acc-nc{cursor:default}
 
     var monto = montoCobrar(docs, cob);
 
-    return monto ? plata(monto) : '<small class="op-credito-txt">Factura crédito</small>';
+    return monto < 0
+      ? '<small class="op-afavor-txt">' + plata(monto) + ' a favor</small>'
+      : monto ? plata(monto) : '<small class="op-credito-txt">Factura crédito</small>';
 
   }
 
@@ -50268,9 +50310,7 @@ span.acc-nc{cursor:default}
 
 
     var esPlata = function (s) {
-
-      return /^-?[\d.]+,\d{2}$/.test(s);
-
+      return /^-?[\d.]+,\d{2}-?$/.test(s) || /^\([\d.]+,\d{2}\)$/.test(s);
     };
 
 
