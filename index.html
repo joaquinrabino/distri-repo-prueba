@@ -30296,6 +30296,24 @@ span.acc-nc{cursor:default}
 
     var f = firma();
 
+    /* si el almacenamiento de fotos no anda (p. ej. Firebase Storage
+       desactivado por facturación), el accionado se guarda igual sin fotos */
+    var fallaFotos = null;
+
+    var sinFoto = function (err) {
+
+      if (err && err.etapa === "subir") {
+
+        fallaFotos = err;
+
+        return { url: "", path: "" };
+
+      }
+
+      throw err;
+
+    };
+
     showToast("Subiendo las fotos de los productos accionados…");
 
     return Promise.all(
@@ -30305,8 +30323,8 @@ span.acc-nc{cursor:default}
           var base = hoyIso() + "-" + f.at + "-" + i;
 
           return Promise.all([
-            subirFotoAccionado(c, x.fileCant, base + "-cantidad.jpg"),
-            subirFotoAccionado(c, x.fileVence, base + "-vencimiento.jpg")
+            subirFotoAccionado(c, x.fileCant, base + "-cantidad.jpg").catch(sinFoto),
+            subirFotoAccionado(c, x.fileVence, base + "-vencimiento.jpg").catch(sinFoto)
           ]).then(
             function (fotos) {
 
@@ -30322,6 +30340,7 @@ span.acc-nc{cursor:default}
                 fotoCantPath: fotos[0].path,
                 fotoVenceUrl: fotos[1].url,
                 fotoVencePath: fotos[1].path,
+                sinFotos: !fotos[0].url || !fotos[1].url,
                 fecha: hoyIso(),
                 at: f.at,
                 porId: f.porId || "",
@@ -30421,7 +30440,14 @@ span.acc-nc{cursor:default}
           );
 
           /* comprobante para el cliente */
-          ofrecerComprobante(clientePorId(c.id) || c, items);
+          ofrecerComprobante(
+            clientePorId(c.id) || c,
+            items,
+            fallaFotos
+              ? "Ojo: se guardó <b>sin las fotos</b>, porque el almacenamiento de fotos no está disponible (" +
+                  escapeHtml(String(fallaFotos.code || fallaFotos.message || "error")) + "). Avisale al administrador."
+              : ""
+          );
 
           return items;
 
@@ -30636,7 +30662,7 @@ span.acc-nc{cursor:default}
 
 
   /* después de guardar: botón para el comprobante */
-  function ofrecerComprobante(c, items) {
+  function ofrecerComprobante(c, items, aviso) {
 
     var puedeCompartir = !!(navigator.share && navigator.canShare);
 
@@ -30650,7 +30676,8 @@ span.acc-nc{cursor:default}
 
     elegirOpcion(
       "✓ Productos accionados guardados",
-      "Números: <b>" + escapeHtml(items.map(codigoAccionado).join(", ")) + "</b>. Podés descargar el comprobante para dejárselo al cliente.",
+      "Números: <b>" + escapeHtml(items.map(codigoAccionado).join(", ")) + "</b>. Podés descargar el comprobante para dejárselo al cliente." +
+        (aviso ? '<br><br><span class="op-rojo">' + aviso + '</span>' : ''),
       opciones
     ).then(
       function (v) {
@@ -30811,6 +30838,12 @@ span.acc-nc{cursor:default}
 
 
   function fotosAccionadoHtml(it) {
+
+    if (!it.fotoCantUrl && !it.fotoVenceUrl) {
+
+      return '<small class="acc-sin-nc">Sin fotos</small>';
+
+    }
 
     return (
       '<span class="acc-thumbs">' +
