@@ -19644,11 +19644,10 @@ img[data-fs-foto]:not([src]){background:var(--surface-2,#eee);min-width:42px;min
 
 
           var photoHtml =
-
-            d.fotoUrl
-
+            d.fotoUrl && esFotoFs(d.fotoUrl)
+              ? '<div class="espacio-photo">' + fotoThumbHtml(d.fotoUrl, "Foto de " + e.label) + '</div>'
+              : d.fotoUrl
               ? (
-
                 '<div class="espacio-photo">' +
 
                   '<a ' +
@@ -20253,16 +20252,13 @@ img[data-fs-foto]:not([src]){background:var(--surface-2,#eee);min-width:42px;min
 
               (
                 hasPhoto
-
                   ? (
-
                     '<img ' +
-
-                      'src="' +
-                      escapeHtml(
-                        previewUrl
+                      (
+                        esFotoFs(previewUrl)
+                          ? 'data-fs-foto="' + escapeHtml(previewUrl.slice(3)) + '" '
+                          : 'src="' + escapeHtml(previewUrl) + '" '
                       ) +
-                      '" ' +
 
                       'alt="Vista previa de ' +
                       escapeHtml(
@@ -21980,13 +21976,10 @@ img[data-fs-foto]:not([src]){background:var(--surface-2,#eee);min-width:42px;min
     clientId,
     draft
   ) {
-
     if (
-      !state.storage
+      !state.storage && !state.db
     ) {
-
       return Promise.resolve();
-
     }
 
 
@@ -22030,53 +22023,19 @@ img[data-fs-foto]:not([src]){background:var(--surface-2,#eee);min-width:42px;min
 
 
 
-          var ref =
-            state.storage
-              .ref()
-              .child(path);
-
-
-
-          return ref
-            .put(
-              pending.file,
-              {
-
-                contentType:
-                  pending.file.type ||
-                  "image/jpeg"
-
-              }
-            )
-
+          /* Storage y, si no anda, la base de datos (achicada) */
+          return subirFotoApp(pending.file, [path], { clienteId: clientId, tipo: "espacio" })
             .then(
-              function (snap) {
-
-                return (
-                  snap.ref
-                    .getDownloadURL()
-                );
-
-              }
-            )
-
-            .then(
-              function (url) {
-
+              function (foto) {
                 var d =
                   ensureEspacioShape(
                     draft,
                     key
                   );
-
-
                 d.fotoUrl =
-                  url;
-
-
+                  foto.url;
                 d.fotoPath =
-                  path;
-
+                  foto.path;
               }
             );
 
@@ -22221,22 +22180,20 @@ img[data-fs-foto]:not([src]){background:var(--surface-2,#eee);min-width:42px;min
 
 
   function deleteStorageFile(path, clientId) {
-
+    /* si lo usa otro cliente (por ej. una copia), no se borra */
+    if (path && archivoEnUsoPorOtro(path, clientId)) {
+      return Promise.resolve();
+    }
+    /* foto guardada en la base de datos (respaldo) */
+    if (esFotoFs(path)) {
+      borrarFoto(path);
+      return Promise.resolve();
+    }
     if (
       !state.storage ||
       !path
     ) {
-
       return Promise.resolve();
-
-    }
-
-
-    /* si lo usa otro cliente (por ej. una copia), no se borra */
-    if (archivoEnUsoPorOtro(path, clientId)) {
-
-      return Promise.resolve();
-
     }
 
 
@@ -23040,20 +22997,47 @@ img[data-fs-foto]:not([src]){background:var(--surface-2,#eee);min-width:42px;min
 
 
     var acuerdosSubidos = [];
-
-
+    /* si no se pueden subir fotos o archivos, el cliente se guarda igual */
+    var avisoSubida = [];
     uploadPendingPhotos(
       clientId,
       draft
     )
-
+    .catch(
+      function (err) {
+        console.error(err);
+        avisoSubida.push("las fotos de espacios");
+      }
+    )
     .then(
       function () {
-
         return uploadAcuerdos(
           clientId
+        ).catch(
+          function (err) {
+            console.error(err);
+            avisoSubida.push("los archivos de acuerdos");
+            return [];
+          }
         );
-
+      }
+    )
+    .then(
+      function (r) {
+        if (avisoSubida.length) {
+          setTimeout(
+            function () {
+              elegirOpcion(
+                "Guardado sin archivos",
+                "Los datos del cliente se guardaron, pero no se pudieron subir " + escapeHtml(avisoSubida.join(" ni ")) +
+                  ". El almacenamiento de archivos de Firebase no está disponible (facturación de Google desactivada).",
+                [{ valor: "ok", label: "Entendido", clase: "btn-primary" }]
+              );
+            },
+            600
+          );
+        }
+        return r;
       }
     )
 
@@ -24130,7 +24114,7 @@ img[data-fs-foto]:not([src]){background:var(--surface-2,#eee);min-width:42px;min
 
 
             fotoUrls.push(
-              d.fotoUrl || ""
+              esFotoFs(d.fotoUrl) ? "" : d.fotoUrl || ""
             );
 
 
@@ -24141,7 +24125,7 @@ img[data-fs-foto]:not([src]){background:var(--surface-2,#eee);min-width:42px;min
             return [
               e.label,
               [d.detalle, fechasTxt].filter(Boolean).join(" · ") || "-",
-              d.fotoUrl ? "Ver foto" : "-"
+              d.fotoUrl ? (esFotoFs(d.fotoUrl) ? "Con foto" : "Ver foto") : "-"
             ];
 
           }
@@ -26738,37 +26722,34 @@ img[data-fs-foto]:not([src]){background:var(--surface-2,#eee);min-width:42px;min
       );
 
 
-    if (!state.storage || !c) {
-
+    if (!state.db || !c) {
       return Promise.reject({ code: "storage/unavailable" });
-
     }
-
-
     var blob =
       doc.output("blob");
-
-
     var path =
       "clientes/" + ed.clientId + "/acuerdo-generado/" +
       Date.now() + "-" + nombreArchivoAcuerdo(d);
-
-
-    var ref =
-      state.storage.ref().child(path);
-
-
-    return ref
-      .put(blob, { contentType: "application/pdf" })
-
-      .then(
-        function (snap) {
-
-          return snap.ref.getDownloadURL();
-
+    /* si el PDF no se puede subir (Storage sin facturación), el acuerdo
+       se guarda igual y se envía descargándolo / compartiéndolo */
+    var subida =
+      state.storage
+        ? state.storage.ref().child(path)
+          .put(blob, { contentType: "application/pdf" })
+          .then(
+            function (snap) {
+              return snap.ref.getDownloadURL();
+            }
+          )
+        : Promise.reject({ code: "storage/unavailable" });
+    return subida
+      .catch(
+        function (err) {
+          console.error(err);
+          path = "";
+          return "";
         }
       )
-
       .then(
         function (url) {
 
@@ -26803,7 +26784,8 @@ img[data-fs-foto]:not([src]){background:var(--surface-2,#eee);min-width:42px;min
               email: email,
               telefono: d.telefono.trim(),
               acuerdoComercial: datosParaGuardar(d),
-              acuerdoEnviado: enviado,
+              /* sin PDF subido se mantiene el envío anterior */
+              acuerdoEnviado: url ? enviado : (c.acuerdoEnviado || null),
               historial: [entrada]
                 .concat(c.historial || [])
                 .slice(0, HISTORIAL_MAX)
@@ -27181,7 +27163,7 @@ img[data-fs-foto]:not([src]){background:var(--surface-2,#eee);min-width:42px;min
       "Hola,\n\n" +
       "Te enviamos el Acuerdo Comercial entre " + cliente + " y " + d.razonSocial +
       " (Distrishop), con vigencia del " + vigencia + ".\n\n" +
-      "Podés descargarlo desde este enlace:\n" + url + "\n\n" +
+      (url ? "Podés descargarlo desde este enlace:\n" + url + "\n\n" : "Te lo adjuntamos en PDF.\n\n") +
       "Por favor imprimilo, firmalo y envianos una foto o escaneo del acuerdo firmado respondiendo este mensaje.\n\n" +
       "¡Muchas gracias!\n" +
       (usuarioActual() !== "Administrador" ? usuarioActual() + "\n" : "") +
@@ -27245,14 +27227,19 @@ img[data-fs-foto]:not([src]){background:var(--surface-2,#eee);min-width:42px;min
         '<h2 class="modal-title" id="sendTitle">Acuerdo listo para enviar</h2>' +
 
         '<p class="modal-sub">' +
-          'El PDF quedó guardado y registrado en el historial de ' + escapeHtml(cliente) + '. ' +
+          (
+            url
+              ? 'El PDF quedó guardado y registrado en el historial de ' + escapeHtml(cliente) + '. '
+              : 'El acuerdo quedó registrado en el historial de ' + escapeHtml(cliente) +
+                ', pero el PDF no se pudo subir (almacenamiento de Firebase no disponible): <b>descargalo o compartilo</b> para adjuntarlo. '
+          ) +
           'Elegí cómo mandárselo:' +
         '</p>' +
 
         '<div class="send-options">' +
 
           (
-            email
+            email && url
               ? '<button type="button" class="btn btn-primary send-opt" data-send="auto">' +
                   '<span data-send-label>Enviar ahora desde Distrishop' +
                     '<small>Le llega a ' + escapeHtml(email) + ' con el PDF adjunto</small>' +
@@ -27289,9 +27276,13 @@ img[data-fs-foto]:not([src]){background:var(--surface-2,#eee);min-width:42px;min
               : ""
           ) +
 
-          '<button type="button" class="btn btn-ghost send-opt" data-send="copy">' +
-            '<span>Copiar enlace del PDF<small>Para pegarlo donde quieras</small></span>' +
-          '</button>' +
+          (
+            url
+              ? '<button type="button" class="btn btn-ghost send-opt" data-send="copy">' +
+                  '<span>Copiar enlace del PDF<small>Para pegarlo donde quieras</small></span>' +
+                '</button>'
+              : ""
+          ) +
 
           '<button type="button" class="btn btn-ghost send-opt" data-send="download">' +
             '<span>Descargar PDF<small>Para adjuntarlo a mano</small></span>' +
