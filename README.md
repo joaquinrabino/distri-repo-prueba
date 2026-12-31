@@ -53,6 +53,13 @@ compartido para todo el equipo de ventas.
          allow read: if true;
          allow write: if true;
        }
+       // fotos de respaldo (cuando Firebase Storage no está disponible)
+       match /fotos/{fotoId} {
+         allow read: if true;
+         allow create: if request.resource.data.data is string
+                       && request.resource.data.data.size() < 1000000;
+         allow delete: if true;
+       }
      }
    }
    ```

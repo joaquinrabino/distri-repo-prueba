@@ -12766,6 +12766,10 @@ span.acc-nc{cursor:default}
 .doc-check input{width:20px;height:20px;flex:none}
 .op-chip.op-afavor{background:#e8f5e9;color:#1b5e20;border:1px solid #a5d6a7}
 .op-afavor-txt{color:#1b5e20;font-weight:600}
+.foto-grande{display:flex;align-items:center;justify-content:center;z-index:9999}
+.foto-grande-card{display:flex;flex-direction:column;gap:10px;align-items:center;max-width:94vw;max-height:94vh}
+.foto-grande-card img{max-width:94vw;max-height:84vh;border-radius:10px;background:#fff}
+img[data-fs-foto]:not([src]){background:var(--surface-2,#eee);min-width:42px;min-height:42px;display:block}
 </style>
 </head>
 
@@ -29696,6 +29700,364 @@ span.acc-nc{cursor:default}
 
 
   /* ========================================================
+     FOTOS DE RESPALDO (sin Firebase Storage)
+     Las fotos se suben a Firebase Storage; si no anda (por ejemplo, con la
+     facturación de Google desactivada), se guardan achicadas en la base de
+     datos, en la colección "fotos" (fotos/{id} = { data, clienteId, at, tipo }),
+     y la foto queda como "fs:{id}". Cuando Storage vuelve a andar, las fotos
+     nuevas van otra vez a Storage solas.
+  ======================================================== */
+
+  var FOTOS_COL = "fotos";
+
+  var cacheFotosFs = {};
+
+
+
+  function esFotoFs(url) {
+
+    return typeof url === "string" && url.indexOf("fs:") === 0;
+
+  }
+
+
+
+  /* jpeg más chico (para que entre en un documento de la base: < 1 MB) */
+  function achicarFoto(blob, max, calidad) {
+
+    return new Promise(
+      function (resolve, reject) {
+
+        var url = URL.createObjectURL(blob);
+
+        var img = new Image();
+
+        img.onload = function () {
+
+          var escala = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+
+          var canvas = document.createElement("canvas");
+
+          canvas.width = Math.round(img.naturalWidth * escala);
+
+          canvas.height = Math.round(img.naturalHeight * escala);
+
+          canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+
+          URL.revokeObjectURL(url);
+
+          resolve(canvas.toDataURL("image/jpeg", calidad));
+
+        };
+
+        img.onerror = function () {
+
+          URL.revokeObjectURL(url);
+
+          reject(new Error("No se pudo leer la foto."));
+
+        };
+
+        img.src = url;
+
+      }
+    );
+
+  }
+
+
+
+  function guardarFotoEnBase(blob, meta) {
+
+    if (!state.db) {
+
+      return Promise.reject(new Error("Sin conexión con la base de datos."));
+
+    }
+
+    return achicarFoto(blob, 1280, 0.62)
+      .then(
+        function (data) {
+
+          return data.length > 700000 ? achicarFoto(blob, 900, 0.5) : data;
+
+        }
+      )
+      .then(
+        function (data) {
+
+          var ref = state.db.collection(FOTOS_COL).doc();
+
+          return ref.set({
+            data: data,
+            clienteId: (meta && meta.clienteId) || "",
+            tipo: (meta && meta.tipo) || "",
+            at: Date.now()
+          }).then(
+            function () {
+
+              cacheFotosFs[ref.id] = Promise.resolve(data);
+
+              return { url: "fs:" + ref.id, path: "fs:" + ref.id };
+
+            }
+          );
+
+        }
+      );
+
+  }
+
+
+
+  /* sube una foto: Storage (en las rutas dadas, en orden) y si no, la base */
+  function subirFotoApp(blob, rutas, meta) {
+
+    var intentar = function (i) {
+
+      if (!state.storage || i >= rutas.length) {
+
+        return Promise.reject(new Error("storage"));
+
+      }
+
+      return state.storage.ref().child(rutas[i])
+        .put(blob, { contentType: "image/jpeg" })
+        .then(function (snap) { return snap.ref.getDownloadURL(); })
+        .then(function (url) { return { url: url, path: rutas[i] }; })
+        .catch(function () { return intentar(i + 1); });
+
+    };
+
+    return intentar(0).catch(
+      function () {
+
+        return guardarFotoEnBase(blob, meta);
+
+      }
+    );
+
+  }
+
+
+
+  function obtenerFotoFs(id) {
+
+    if (!cacheFotosFs[id]) {
+
+      cacheFotosFs[id] =
+        state.db
+          ? state.db.collection(FOTOS_COL).doc(id).get().then(
+            function (snap) {
+
+              return snap.exists ? String(snap.data().data || "") : "";
+
+            }
+          ).catch(
+            function () {
+
+              delete cacheFotosFs[id];
+
+              return "";
+
+            }
+          )
+          : Promise.resolve("");
+
+    }
+
+    return cacheFotosFs[id];
+
+  }
+
+
+
+  function borrarFoto(path) {
+
+    if (!path) {
+
+      return;
+
+    }
+
+    if (esFotoFs(path)) {
+
+      if (state.db) {
+
+        state.db.collection(FOTOS_COL).doc(path.slice(3)).delete().catch(function () {});
+
+      }
+
+      return;
+
+    }
+
+    if (state.storage) {
+
+      state.storage.ref().child(path).delete().catch(function () {});
+
+    }
+
+  }
+
+
+
+  /* miniatura que se puede tocar para verla grande (Storage o base) */
+  function fotoThumbHtml(url, alt, clase) {
+
+    if (!url) {
+
+      return "";
+
+    }
+
+    if (esFotoFs(url)) {
+
+      return '<a href="#" class="' + (clase || "") + '" data-fs-ver="' + escapeHtml(url.slice(3)) + '" title="' + escapeHtml(alt || "Foto") + '">' +
+        '<img data-fs-foto="' + escapeHtml(url.slice(3)) + '" alt="' + escapeHtml(alt || "Foto") + '"></a>';
+
+    }
+
+    return '<a class="' + (clase || "") + '" href="' + escapeHtml(url) + '" target="_blank" rel="noopener" title="' + escapeHtml(alt || "Foto") + '">' +
+      '<img src="' + escapeHtml(url) + '" alt="' + escapeHtml(alt || "Foto") + '" loading="lazy"></a>';
+
+  }
+
+
+
+  function fotoLinkHtml(url, texto) {
+
+    if (!url) {
+
+      return "";
+
+    }
+
+    return esFotoFs(url)
+      ? '<a href="#" data-fs-ver="' + escapeHtml(url.slice(3)) + '">' + escapeHtml(texto) + '</a>'
+      : '<a target="_blank" rel="noopener" href="' + escapeHtml(url) + '">' + escapeHtml(texto) + '</a>';
+
+  }
+
+
+
+  /* completa las miniaturas guardadas en la base y abre la foto grande */
+  function cargarFotosFs() {
+
+    document.querySelectorAll("img[data-fs-foto]:not([data-fs-ok])").forEach(
+      function (img) {
+
+        img.setAttribute("data-fs-ok", "1");
+
+        obtenerFotoFs(img.getAttribute("data-fs-foto")).then(
+          function (data) {
+
+            if (data) {
+
+              img.src = data;
+
+            } else {
+
+              img.alt = "Foto no disponible";
+
+            }
+
+          }
+        );
+
+      }
+    );
+
+  }
+
+
+
+  function verFotoFs(id) {
+
+    obtenerFotoFs(id).then(
+      function (data) {
+
+        if (!data) {
+
+          showToast("No se pudo abrir la foto.");
+
+          return;
+
+        }
+
+        var bd = document.createElement("div");
+
+        bd.className = "modal-backdrop foto-grande";
+
+        bd.innerHTML =
+          '<div class="foto-grande-card"><img alt="Foto"><button type="button" class="btn btn-ghost" data-cerrar-foto="1">Cerrar</button></div>';
+
+        bd.querySelector("img").src = data;
+
+        bd.addEventListener(
+          "click",
+          function (e) {
+
+            if (e.target === bd || e.target.closest("[data-cerrar-foto]")) {
+
+              bd.remove();
+
+            }
+
+          }
+        );
+
+        document.body.appendChild(bd);
+
+      }
+    );
+
+  }
+
+
+
+  (function () {
+
+    var pendiente = false;
+
+    new MutationObserver(
+      function () {
+
+        if (pendiente) {
+
+          return;
+
+        }
+
+        pendiente = true;
+
+        setTimeout(function () { pendiente = false; cargarFotosFs(); }, 60);
+
+      }
+    ).observe(document.documentElement, { childList: true, subtree: true });
+
+    document.addEventListener(
+      "click",
+      function (e) {
+
+        var a = e.target.closest && e.target.closest("[data-fs-ver]");
+
+        if (a) {
+
+          e.preventDefault();
+
+          verFotoFs(a.getAttribute("data-fs-ver"));
+
+        }
+
+      }
+    );
+
+  })();
+
+
+
+  /* ========================================================
      PRODUCTOS ACCIONADOS (en descuento por vencimiento)
      Antes de cerrar la reposición (promotor) o desde la ficha del
      cliente (vendedor y demás) se cargan los productos accionados:
@@ -30047,30 +30409,11 @@ span.acc-nc{cursor:default}
       .then(
         function (blob) {
 
-          if (!state.storage) {
-
-            throw etapa(new Error("Sin almacenamiento de fotos."), "subir");
-
-          }
-
-          var subir = function (path) {
-
-            return state.storage.ref().child(path)
-              .put(blob, { contentType: "image/jpeg" })
-              .then(function (snap) { return snap.ref.getDownloadURL(); })
-              .then(function (url) { return { url: url, path: path }; });
-
-          };
-
-          return subir("clientes/" + c.id + "/tareas/accionado-" + nombre)
-            .catch(
-              function () {
-
-                return subir("clientes/" + c.id + "/accionados/" + nombre);
-
-              }
-            )
-            .catch(function (err) { throw etapa(err, "subir"); });
+          return subirFotoApp(
+            blob,
+            ["clientes/" + c.id + "/tareas/accionado-" + nombre, "clientes/" + c.id + "/accionados/" + nombre],
+            { clienteId: c.id, tipo: "accionado" }
+          ).catch(function (err) { throw etapa(err, "subir"); });
 
         }
       );
@@ -30793,17 +31136,7 @@ span.acc-nc{cursor:default}
       .then(
         function () {
 
-          [it.fotoCantPath, it.fotoVencePath].forEach(
-            function (p) {
-
-              if (p && state.storage) {
-
-                state.storage.ref().child(p).delete().catch(function () {});
-
-              }
-
-            }
-          );
+          [it.fotoCantPath, it.fotoVencePath].forEach(borrarFoto);
 
           showToast("Producto accionado eliminado.");
 
@@ -30847,8 +31180,8 @@ span.acc-nc{cursor:default}
 
     return (
       '<span class="acc-thumbs">' +
-        (it.fotoCantUrl ? '<a href="' + escapeHtml(it.fotoCantUrl) + '" target="_blank" rel="noopener" title="Foto de la cantidad"><img src="' + escapeHtml(it.fotoCantUrl) + '" alt="Cantidad" loading="lazy"></a>' : '') +
-        (it.fotoVenceUrl ? '<a href="' + escapeHtml(it.fotoVenceUrl) + '" target="_blank" rel="noopener" title="Foto del vencimiento"><img src="' + escapeHtml(it.fotoVenceUrl) + '" alt="Vencimiento" loading="lazy"></a>' : '') +
+        fotoThumbHtml(it.fotoCantUrl, "Foto de la cantidad") +
+        fotoThumbHtml(it.fotoVenceUrl, "Foto del vencimiento") +
       '</span>'
     );
 
@@ -39020,7 +39353,7 @@ span.acc-nc{cursor:default}
                 '</span>' +
                 (
                   h && h.fotoUrl
-                    ? '<a class="tarea-thumb" target="_blank" rel="noopener" href="' + escapeHtml(h.fotoUrl) + '"><img src="' + escapeHtml(h.fotoUrl) + '" alt="Foto de la tarea" loading="lazy"></a>'
+                    ? fotoThumbHtml(h.fotoUrl, "Foto de la tarea", "tarea-thumb")
                     : ''
                 ) +
                 (
@@ -39198,13 +39531,6 @@ span.acc-nc{cursor:default}
         ? sellarFoto(file, c).then(
           function (blob) {
 
-            if (!state.storage) {
-
-              throw new Error("storage");
-
-            }
-
-
             var path =
               "clientes/" + clientId + "/tareas/" + hoyIso() + "-" + slugify(t.titulo).slice(0, 30) + "-" + f.at + ".jpg";
 
@@ -39212,21 +39538,14 @@ span.acc-nc{cursor:default}
             showToast("Subiendo la foto…");
 
 
-            return state.storage.ref().child(path)
-              .put(blob, { contentType: "image/jpeg" })
+            /* Storage y, si no anda, la base de datos */
+            return subirFotoApp(blob, [path], { clienteId: clientId, tipo: "tarea" })
               .then(
-                function (snap) {
+                function (foto) {
 
-                  return snap.ref.getDownloadURL();
+                  hecha.fotoUrl = foto.url;
 
-                }
-              )
-              .then(
-                function (urlFoto) {
-
-                  hecha.fotoUrl = urlFoto;
-
-                  hecha.fotoPath = path;
+                  hecha.fotoPath = foto.path;
 
                 }
               );
@@ -39571,7 +39890,7 @@ span.acc-nc{cursor:default}
                         '<div class="tarea-hecha-card">' +
                           (
                             x.h.fotoUrl
-                              ? '<a target="_blank" rel="noopener" href="' + escapeHtml(x.h.fotoUrl) + '"><img src="' + escapeHtml(x.h.fotoUrl) + '" alt="Foto: ' + escapeHtml(x.c.nombre) + '" loading="lazy"></a>'
+                              ? fotoThumbHtml(x.h.fotoUrl, "Foto: " + x.c.nombre)
                               : '<div class="tarea-sin-foto">✓</div>'
                           ) +
                           '<strong>' + escapeHtml(x.c.nombre) + '</strong>' +
@@ -45232,7 +45551,7 @@ span.acc-nc{cursor:default}
                       if (o.tipo === "tarea") {
 
                         return '<span>' + escapeHtml(horaDe(o.at) + " · Tarea: " + (o.h.titulo || "") + " · " + (o.porNombre || "")) +
-                          (o.h.fotoUrl ? ' · <a target="_blank" rel="noopener" href="' + escapeHtml(o.h.fotoUrl) + '">ver foto</a>' : '') +
+                          (o.h.fotoUrl ? ' · ' + fotoLinkHtml(o.h.fotoUrl, "ver foto") : '') +
                         '</span>';
 
                       }
