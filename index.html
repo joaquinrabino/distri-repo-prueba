@@ -19125,6 +19125,17 @@ span.acc-nc{cursor:default}
         }
 
 
+        if (e.target.closest("[data-acc-pdf]")) {
+
+          var bPdf = e.target.closest("[data-acc-pdf]");
+
+          comprobanteDeCarga(bPdf.getAttribute("data-acc-pdf-cliente"), bPdf.getAttribute("data-acc-pdf"));
+
+          return;
+
+        }
+
+
         if (e.target.closest("[data-acc-cargar]")) {
 
           cargarAccionadosDe(e.target.closest("[data-acc-cargar]").getAttribute("data-acc-cargar"));
@@ -29716,7 +29727,7 @@ span.acc-nc{cursor:default}
 
           var r = rolDeUsuario(v);
 
-          return r === "vendedor" || r === "supervisor";
+          return r === "vendedor" || r === "supervisor" || r === "admin";
 
         }
       )
@@ -29801,7 +29812,7 @@ span.acc-nc{cursor:default}
             (
               autorizadoresAccion().length
                 ? ''
-                : '<div class="custom-hint">No hay usuarios con rol Vendedor o Supervisor para autorizar: crealos en <strong>Usuarios</strong>.</div>'
+                : '<div class="custom-hint">No hay usuarios con rol Administrador, Supervisor o Vendedor para autorizar: crealos en <strong>Usuarios</strong>.</div>'
             ) +
             '<div class="acc-filas"></div>' +
             '<button type="button" class="btn btn-ghost acc-mas" data-acc-mas="1">+ Agregar otro producto</button>' +
@@ -30018,24 +30029,51 @@ span.acc-nc{cursor:default}
 
 
   /* sube una foto sellada y devuelve { url, path } */
-  function subirFotoAccionado(c, file, path) {
+  /* nombre: "2026-12-31-<at>-0-cantidad.jpg". Se guarda en la carpeta de
+     fotos de tareas del cliente (la misma que ya usan los promotores) y, si
+     el almacenamiento la rechaza, se prueba en clientes/{id}/accionados/ */
+  function subirFotoAccionado(c, file, nombre) {
 
-    return sellarFoto(file, c).then(
-      function (blob) {
+    var etapa = function (err, que) {
 
-        if (!state.storage) {
+      err.etapa = que;
 
-          throw new Error("storage");
+      return err;
+
+    };
+
+    return sellarFoto(file, c)
+      .catch(function (err) { throw etapa(err, "foto"); })
+      .then(
+        function (blob) {
+
+          if (!state.storage) {
+
+            throw etapa(new Error("Sin almacenamiento de fotos."), "subir");
+
+          }
+
+          var subir = function (path) {
+
+            return state.storage.ref().child(path)
+              .put(blob, { contentType: "image/jpeg" })
+              .then(function (snap) { return snap.ref.getDownloadURL(); })
+              .then(function (url) { return { url: url, path: path }; });
+
+          };
+
+          return subir("clientes/" + c.id + "/tareas/accionado-" + nombre)
+            .catch(
+              function () {
+
+                return subir("clientes/" + c.id + "/accionados/" + nombre);
+
+              }
+            )
+            .catch(function (err) { throw etapa(err, "subir"); });
 
         }
-
-        return state.storage.ref().child(path)
-          .put(blob, { contentType: "image/jpeg" })
-          .then(function (snap) { return snap.ref.getDownloadURL(); })
-          .then(function (url) { return { url: url, path: path }; });
-
-      }
-    );
+      );
 
   }
 
@@ -30264,7 +30302,7 @@ span.acc-nc{cursor:default}
       filas.map(
         function (x, i) {
 
-          var base = "clientes/" + c.id + "/accionados/" + hoyIso() + "-" + f.at + "-" + i;
+          var base = hoyIso() + "-" + f.at + "-" + i;
 
           return Promise.all([
             subirFotoAccionado(c, x.fileCant, base + "-cantidad.jpg"),
@@ -30312,8 +30350,15 @@ span.acc-nc{cursor:default}
           return state.db.runTransaction(
             function (tx) {
 
-              return tx.get(refContador).then(
-                function (snap) {
+              /* primero se leen los dos documentos, después se escribe */
+              return Promise.all([tx.get(refContador), tx.get(refCliente)]).then(
+                function (snaps) {
+
+                  var snap = snaps[0];
+
+                  var datosCliente = snaps[1].exists ? snaps[1].data() : {};
+
+                  var previos = Array.isArray(datosCliente.accionados) ? datosCliente.accionados : [];
 
                   var ultimo = (snap.exists && Number(snap.data().ultimo)) || 0;
 
@@ -30328,7 +30373,7 @@ span.acc-nc{cursor:default}
                   tx.set(refContador, { ultimo: ultimo + items.length, actualizado: Date.now() }, { merge: true });
 
                   tx.update(refCliente, {
-                    accionados: firebase.firestore.FieldValue.arrayUnion.apply(null, items),
+                    accionados: previos.concat(items),
                     historial: [{
                       fecha: Date.now(),
                       usuario: quienSoy(),
@@ -30354,6 +30399,13 @@ span.acc-nc{cursor:default}
 
               return items;
 
+            },
+            function (err) {
+
+              err.etapa = err.etapa || "base";
+
+              throw err;
+
             }
           );
 
@@ -30368,7 +30420,10 @@ span.acc-nc{cursor:default}
             items.map(codigoAccionado).join(", ") + "."
           );
 
-          return true;
+          /* comprobante para el cliente */
+          ofrecerComprobante(clientePorId(c.id) || c, items);
+
+          return items;
 
         }
       )
@@ -30378,12 +30433,257 @@ span.acc-nc{cursor:default}
 
           console.error(err);
 
-          showToast("No se pudieron guardar los productos accionados. Revisá tu conexión.");
+          var detalle = (err && (err.code || err.message)) || "error desconocido";
+
+          var msg =
+            err && err.etapa === "foto"
+              ? "No se pudo procesar una de las fotos (" + detalle + "). Probá sacarla de nuevo."
+              : err && err.etapa === "subir"
+                ? "No se pudieron subir las fotos (" + detalle + ")."
+                : "No se pudieron guardar los productos accionados (" + detalle + ").";
+
+          elegirOpcion("No se guardó", escapeHtml(msg) + "<br><br>Mandale una captura de este mensaje al administrador.", [
+            { valor: "ok", label: "Entendido", clase: "btn-primary" }
+          ]);
 
           return false;
 
         }
       );
+
+  }
+
+
+
+  /* ---------- comprobante de productos accionados (PDF) ---------- */
+
+  function comprobanteAccionadosPdf(c, items) {
+
+    if (!window.jspdf || !window.jspdf.jsPDF) {
+
+      showToast("No se pudo cargar el generador de PDF. Revisá tu conexión.");
+
+      return null;
+
+    }
+
+    var doc = new window.jspdf.jsPDF({ unit: "mm", format: "a4", compress: true });
+
+    var W = doc.internal.pageSize.getWidth();
+
+    var m = 16;
+
+    var y = 20;
+
+    var primero = items[0] || {};
+
+    doc.setFillColor(79, 38, 131);
+
+    doc.rect(0, 0, W, 12, "F");
+
+    doc.setFont("helvetica", "bold");
+
+    doc.setFontSize(16);
+
+    doc.setTextColor(40, 20, 70);
+
+    doc.text("Comprobante de productos accionados", m, y + 4);
+
+    y += 12;
+
+    doc.setFontSize(10);
+
+    doc.setFont("helvetica", "normal");
+
+    doc.setTextColor(60, 60, 60);
+
+    var datos = [
+      ["Cliente", (c.codigo ? "#" + c.codigo + " " : "") + (c.nombre || "")],
+      ["Razón social", c.razonSocial || ""],
+      ["Fecha", primero.at ? new Date(primero.at).toLocaleDateString("es-UY") + " " + horaDe(primero.at) : fmtDate(hoyIso())],
+      ["Cargado por", primero.porNombre || quienSoy()],
+      ["Números", items.map(codigoAccionado).join(", ")]
+    ].filter(function (d) { return d[1]; });
+
+    datos.forEach(
+      function (d) {
+
+        doc.setFont("helvetica", "bold");
+
+        doc.text(d[0] + ":", m, y);
+
+        doc.setFont("helvetica", "normal");
+
+        doc.text(doc.splitTextToSize(String(d[1]), W - m * 2 - 32), m + 32, y);
+
+        y += 6;
+
+      }
+    );
+
+    y += 4;
+
+    var filas = items.map(
+      function (it) {
+
+        return [codigoAccionado(it), it.producto, String(it.cantidad), it.vence ? fmtDate(it.vence) : "", it.descuento + "%", it.autorizaNombre || ""];
+
+      }
+    );
+
+    if (typeof doc.autoTable === "function") {
+
+      doc.autoTable({
+        startY: y,
+        head: [["N°", "Producto", "Cantidad", "Vencimiento", "Descuento", "Autorizó"]],
+        body: filas,
+        margin: { left: m, right: m },
+        styles: { fontSize: 10, cellPadding: 2.5 },
+        headStyles: { fillColor: [79, 38, 131], textColor: 255 },
+        alternateRowStyles: { fillColor: [245, 241, 252] }
+      });
+
+      y = doc.lastAutoTable.finalY + 10;
+
+    } else {
+
+      filas.forEach(
+        function (f) {
+
+          doc.text(f.join("  ·  "), m, y);
+
+          y += 6;
+
+        }
+      );
+
+      y += 6;
+
+    }
+
+    doc.setFontSize(9);
+
+    doc.setTextColor(110, 110, 110);
+
+    doc.text(
+      doc.splitTextToSize(
+        "Productos con descuento por vencimiento acordados en el local. Este comprobante queda como constancia para el cliente; " +
+        "la nota de crédito correspondiente se emite con referencia a los números indicados.",
+        W - m * 2
+      ),
+      m,
+      y
+    );
+
+    y += 22;
+
+    doc.setDrawColor(150, 150, 150);
+
+    doc.line(m, y, m + 70, y);
+
+    doc.line(W - m - 70, y, W - m, y);
+
+    doc.text("Firma del cliente", m, y + 5);
+
+    doc.text("Distrishop", W - m - 70, y + 5);
+
+    return doc;
+
+  }
+
+
+
+  function nombreComprobante(c, items) {
+
+    return "comprobante-accionados-" + slugify(c.nombre || "cliente").slice(0, 30) + "-" +
+      items.map(function (it) { return it.numero || ""; }).filter(Boolean).join("-") + ".pdf";
+
+  }
+
+
+
+  /* descarga, o comparte (WhatsApp, mail…) si el celular lo permite */
+  function descargarComprobante(c, items, compartir) {
+
+    var doc = comprobanteAccionadosPdf(c, items);
+
+    if (!doc) {
+
+      return;
+
+    }
+
+    var nombre = nombreComprobante(c, items);
+
+    if (compartir && navigator.share && window.File) {
+
+      var archivo = new File([doc.output("blob")], nombre, { type: "application/pdf" });
+
+      if (navigator.canShare && navigator.canShare({ files: [archivo] })) {
+
+        navigator.share({ files: [archivo], title: "Comprobante de productos accionados" }).catch(function () {});
+
+        return;
+
+      }
+
+    }
+
+    doc.save(nombre);
+
+  }
+
+
+
+  /* después de guardar: botón para el comprobante */
+  function ofrecerComprobante(c, items) {
+
+    var puedeCompartir = !!(navigator.share && navigator.canShare);
+
+    var opciones = [{ valor: "pdf", label: "Descargar comprobante PDF", clase: "btn-primary" }];
+
+    if (puedeCompartir) {
+
+      opciones.push({ valor: "enviar", label: "Enviar al cliente (WhatsApp, mail…)", clase: "op-btn-ok" });
+
+    }
+
+    elegirOpcion(
+      "✓ Productos accionados guardados",
+      "Números: <b>" + escapeHtml(items.map(codigoAccionado).join(", ")) + "</b>. Podés descargar el comprobante para dejárselo al cliente.",
+      opciones
+    ).then(
+      function (v) {
+
+        if (v) {
+
+          descargarComprobante(c, items, v === "enviar");
+
+        }
+
+      }
+    );
+
+  }
+
+
+
+  /* el comprobante de una carga ya guardada (todos los de la misma carga) */
+  function comprobanteDeCarga(clientId, accId) {
+
+    var c = clientePorId(clientId);
+
+    var it = c && (c.accionados || []).find(function (x) { return x.id === accId; });
+
+    if (!it) {
+
+      return;
+
+    }
+
+    var carga = (c.accionados || []).filter(function (x) { return x.at === it.at && x.porNombre === it.porNombre; });
+
+    descargarComprobante(c, carga.length ? carga : [it], false);
 
   }
 
@@ -30547,7 +30847,7 @@ span.acc-nc{cursor:default}
       (
         lista.length
           ? '<div class="table-wrap"><table class="ops-table acc-tabla"><thead><tr>' +
-              '<th>N°</th><th>Vence</th><th>Producto</th><th>Cant.</th><th>Desc.</th><th>Autorizó</th><th>Cargó</th><th>Nota de crédito</th><th>Fotos</th>' +
+              '<th>N°</th><th>Vence</th><th>Producto</th><th>Cant.</th><th>Desc.</th><th>Autorizó</th><th>Cargó</th><th>Nota de crédito</th><th>Fotos</th><th></th>' +
             '</tr></thead><tbody>' +
             lista.map(
               function (it) {
@@ -30563,6 +30863,7 @@ span.acc-nc{cursor:default}
                     '<td>' + escapeHtml((it.porNombre || "-") + (it.fecha ? " · " + fmtDate(it.fecha) : "")) + '</td>' +
                     '<td>' + (it.notaCredito ? '<span class="acc-nc">' + escapeHtml(it.notaCredito) + '</span>' : '<span class="acc-sin-nc">Pendiente</span>') + '</td>' +
                     '<td>' + fotosAccionadoHtml(it) + '</td>' +
+                    '<td><button type="button" class="btn btn-ghost acc-nc-btn" data-acc-pdf="' + escapeHtml(it.id) + '" data-acc-pdf-cliente="' + escapeHtml(c.id) + '" title="Comprobante PDF de esta carga">PDF</button></td>' +
                   '</tr>'
                 );
 
@@ -30773,7 +31074,7 @@ span.acc-nc{cursor:default}
         (
           lista.length
             ? '<div class="table-wrap"><table class="ops-table acc-tabla"><thead><tr>' +
-                '<th>N°</th><th>Vence</th><th>Cliente</th><th>Producto</th><th>Cant.</th><th>Desc.</th><th>Autorizó</th><th>Cargó</th><th>Nota de crédito</th><th>Fotos</th>' +
+                '<th>N°</th><th>Vence</th><th>Cliente</th><th>Producto</th><th>Cant.</th><th>Desc.</th><th>Autorizó</th><th>Cargó</th><th>Nota de crédito</th><th>Fotos</th><th></th>' +
                 (state.canEdit ? '<th></th>' : '') +
               '</tr></thead><tbody>' +
               lista.map(
@@ -30803,6 +31104,7 @@ span.acc-nc{cursor:default}
                         ) +
                       '</td>' +
                       '<td>' + fotosAccionadoHtml(it) + '</td>' +
+                      '<td><button type="button" class="btn btn-ghost acc-nc-btn" data-acc-pdf="' + escapeHtml(it.id) + '" data-acc-pdf-cliente="' + escapeHtml(x.c.id) + '" title="Comprobante PDF de esta carga">PDF</button></td>' +
                       (
                         state.canEdit
                           ? '<td><button type="button" class="acc-quitar" data-acc-del="' + escapeHtml(it.id) + '" data-acc-del-cliente="' + escapeHtml(x.c.id) + '" title="Eliminar" aria-label="Eliminar">&times;</button></td>'
@@ -30878,6 +31180,7 @@ span.acc-nc{cursor:default}
 
         var b;
 
+        /* el botón PDF lo atiende el manejador general de la página */
         if ((b = e.target.closest("[data-acc-nc]"))) {
 
           asociarNotaCredito(b.getAttribute("data-acc-nc-cliente"), b.getAttribute("data-acc-nc"));
@@ -32696,8 +32999,7 @@ span.acc-nc{cursor:default}
     } else {
       clave = "entregado";
       if (e.entrega && e.entrega.parcial) {
-        label = "Entrega parcial · rechazó " + (e.entrega.docsRechazados || []).length + " de " +
-          ((e.entrega.docsRechazados || []).length + (e.entrega.docsRecibidos || []).length) + " boletas";
+        label = "Entrega parcial · No se entregó: " + textoRechazadas(e.entrega);
       }
     }
 
@@ -34234,6 +34536,10 @@ span.acc-nc{cursor:default}
             e.entrega.docsRechazados = docsSel.rechazados;
             e.entrega.importeEntregado = suma(docsSel.recibidos);
             e.entrega.importeRechazado = suma(docsSel.rechazados);
+            if (docsSel.manual) {
+              e.entrega.manual = true;
+              delete e.entrega.importeEntregado;
+            }
           }
 
         } else {
@@ -34274,9 +34580,10 @@ span.acc-nc{cursor:default}
       {
         fecha: hoyIso(),
         tipo: resultado === "entregado" ? "entrega" : resultado === "otro_momento" ? "postergado" : "no_entrega",
-        detalle: resultado === "entregado" && docsSel && docsSel.parcial
-          ? "parcial: rechazó " + docsSel.rechazados.length + " de " + (docsSel.rechazados.length + docsSel.recibidos.length) + " boletas"
-          : resultado,
+        detalle: resultado === "entregado" && docsSel && docsSel.parcial ? "parcial" : resultado,
+        rechazadas: resultado === "entregado" && docsSel && docsSel.parcial
+          ? docsSel.rechazados.map(function (d) { return (d.texto || "boleta") + (Number(d.importe) ? " (" + plata(d.importe) + ")" : ""); })
+          : null,
         at: f.at,
         porId: f.porId,
         porNombre: f.porNombre
@@ -40312,7 +40619,12 @@ span.acc-nc{cursor:default}
                 detalle:
                   "Entregado a las " + horaDe(e.entrega.at) +
                   (e.entrega.llegadaAt && e.entrega.llegadaAt !== e.entrega.at ? " (llegó " + horaDe(e.entrega.llegadaAt) + ")" : "") +
-                  (importeHoy(c) ? " · " + plata(importeHoy(c)) : "")
+                  (importeHoy(c) ? " · " + plata(importeHoy(c)) : "") +
+                  (
+                    e.entrega.parcial
+                      ? '<br><strong class="op-rojo">Entrega parcial · No se entregó: ' + escapeHtml(textoRechazadas(e.entrega)) + '</strong>'
+                      : ""
+                  )
               });
 
             }
@@ -42313,7 +42625,7 @@ span.acc-nc{cursor:default}
       var resultado =
         el.getAttribute("data-resultado");
       /* con varias boletas: recibió todo o entrega parcial */
-      if (resultado === "entregado" && docsHoy(c).length >= 2) {
+      if (resultado === "entregado") {
         elegirDocsEntrega(c, docsHoy(c)).then(
           function (sel) {
             if (sel) {
@@ -43582,8 +43894,7 @@ span.acc-nc{cursor:default}
                       ? '<strong>' + horaDe(f.entrega.at) + '</strong><br><small>' + escapeHtml(f.entrega.porNombre) + '</small>' +
                         (
                           f.entrega.parcial
-                            ? '<details class="docs-det"><summary class="op-rojo">Parcial: ' + plural((f.entrega.docsRechazados || []).length, "boleta rechazada", "boletas rechazadas") +
-                                ' (' + plata(f.entrega.importeRechazado || 0) + ')</summary>' +
+                            ? '<details class="docs-det" open><summary class="op-rojo">Parcial · no se entregó: ' + escapeHtml(textoRechazadas(f.entrega)) + '</summary>' +
                                 docsListaHtml((f.entrega.docsRecibidos || []).concat(f.entrega.docsRechazados || []), f.entrega.docsRechazados) +
                               '</details>'
                             : ''
@@ -44790,9 +45101,9 @@ span.acc-nc{cursor:default}
 
 
     if (o.tipo === "entrega") {
-
-      return "Entregado";
-
+      return o.detalle === "parcial"
+        ? "Entrega parcial · No se entregó: " + ((o.rechazadas || []).join(", ") || "-")
+        : "Entregado";
     }
 
 
@@ -49991,9 +50302,13 @@ span.acc-nc{cursor:default}
 
 
 
-  /* Al entregar con 2 o más boletas: recibió todo o marcar cuáles recibió
-     → resuelve { parcial:false } | { parcial:true, recibidos:[docs], rechazados:[docs] } | null */
+  /* Al marcar "Entregado": recibió todo o entrega parcial.
+     Con 2 o más boletas se tildan las que recibió; si no hay detalle de
+     boletas (ruta cargada con Excel) se escribe qué boleta no recibió.
+     → { parcial:false } | { parcial:true, recibidos, rechazados, manual? } | null */
   function elegirDocsEntrega(c, docs) {
+
+    var conLista = docs.length >= 2;
 
     return new Promise(
       function (resolve) {
@@ -50005,24 +50320,37 @@ span.acc-nc{cursor:default}
         bd.innerHTML =
           '<div class="modal-card" role="dialog" aria-modal="true">' +
             '<h2 class="modal-title">Entrega · ' + escapeHtml(c.nombre || "este local") + '</h2>' +
-            '<p class="modal-sub">Lleva ' + plural(docs.length, "boleta", "boletas") + '. Si recibió todo, tocá «Recibió todo». ' +
-              'Si rechazó alguna, destildá las que <b>no</b> recibió y guardá la entrega parcial.</p>' +
-            '<div class="docs-check">' +
-              docs.map(
-                function (d, i) {
+            (
+              conLista
+                ? '<p class="modal-sub">Lleva ' + plural(docs.length, "boleta", "boletas") + '. Si recibió todo, tocá «Recibió todo». ' +
+                    'Si rechazó alguna, destildá las que <b>no</b> recibió y guardá la entrega parcial.</p>' +
+                  '<div class="docs-check">' +
+                    docs.map(
+                      function (d, i) {
 
-                  return (
-                    '<label class="doc-check">' +
-                      '<input type="checkbox" data-doc-i="' + i + '" checked>' +
-                      '<span class="doc-txt">' + escapeHtml(d.texto || "Documento " + (i + 1)) + '</span>' +
-                      (d.tipo ? '<span class="doc-tipo doc-' + d.tipo + '">' + TIPO_DOC_TXT[d.tipo] + '</span>' : '') +
-                      '<span class="doc-imp">' + plata(Number(d.importe) || 0) + '</span>' +
-                    '</label>'
-                  );
+                        return (
+                          '<label class="doc-check">' +
+                            '<input type="checkbox" data-doc-i="' + i + '" checked>' +
+                            '<span class="doc-txt">' + escapeHtml(d.texto || "Documento " + (i + 1)) + '</span>' +
+                            (d.tipo ? '<span class="doc-tipo doc-' + d.tipo + '">' + TIPO_DOC_TXT[d.tipo] + '</span>' : '') +
+                            '<span class="doc-imp">' + plata(Number(d.importe) || 0) + '</span>' +
+                          '</label>'
+                        );
 
-                }
-              ).join("") +
-            '</div>' +
+                      }
+                    ).join("") +
+                  '</div>'
+                : '<p class="modal-sub">¿Recibió todo? Si rechazó alguna boleta, escribí cuál y guardá la entrega parcial.</p>' +
+                  docsListaHtml(docs) +
+                  '<div class="acc-campos doc-manual">' +
+                    '<label class="acc-ancho">Boleta(s) que NO recibió' +
+                      '<input type="text" data-doc-manual="texto" maxlength="120" placeholder="Ej: E-FACTURA CREDITO A 295601" autocomplete="off">' +
+                    '</label>' +
+                    '<label>Importe no entregado (opcional)' +
+                      '<input type="number" data-doc-manual="importe" min="0" step="1" inputmode="numeric" placeholder="$">' +
+                    '</label>' +
+                  '</div>'
+            ) +
             '<p class="clave-nueva-error" hidden></p>' +
             '<div class="op-confirm-botones">' +
               '<button type="button" class="btn op-btn-grande op-btn-ok" data-doc-todo="1">&#10003; Recibió todo</button>' +
@@ -50043,6 +50371,14 @@ span.acc-nc{cursor:default}
 
         };
 
+        var mostrar = function (msg) {
+
+          error.textContent = msg;
+
+          error.hidden = false;
+
+        };
+
         bd.addEventListener(
           "click",
           function (e) {
@@ -50056,6 +50392,33 @@ span.acc-nc{cursor:default}
               cerrar({ parcial: false });
 
             } else if (e.target.closest("[data-doc-parcial]")) {
+
+              if (!conLista) {
+
+                var txt = bd.querySelector('[data-doc-manual="texto"]').value.trim();
+
+                var imp = Number(bd.querySelector('[data-doc-manual="importe"]').value) || 0;
+
+                if (!txt) {
+
+                  mostrar("Escribí qué boleta no recibió (número de factura).");
+
+                  bd.querySelector('[data-doc-manual="texto"]').focus();
+
+                  return;
+
+                }
+
+                cerrar({
+                  parcial: true,
+                  manual: true,
+                  recibidos: [],
+                  rechazados: [{ texto: txt, importe: imp, tipo: tipoDocumento(txt) }]
+                });
+
+                return;
+
+              }
 
               var recibidos = [];
 
@@ -50071,15 +50434,11 @@ span.acc-nc{cursor:default}
 
               if (!rechazados.length) {
 
-                error.textContent = "Están todas tildadas: si recibió todo, tocá «Recibió todo».";
-
-                error.hidden = false;
+                mostrar("Están todas tildadas: si recibió todo, tocá «Recibió todo».");
 
               } else if (!recibidos.length) {
 
-                error.textContent = "No tildaste ninguna: si no recibió nada, cancelá y marcá «No recibió el pedido».";
-
-                error.hidden = false;
+                mostrar("No tildaste ninguna: si no recibió nada, cancelá y marcá «No recibió el pedido».");
 
               } else {
 
@@ -50096,6 +50455,22 @@ span.acc-nc{cursor:default}
     );
 
   }
+
+
+
+  /* "No se entregó: E-FACTURA CREDITO A 295601 ($ 6.799), …" */
+  function textoRechazadas(entrega) {
+
+    return (entrega.docsRechazados || []).map(
+      function (d) {
+
+        return (d.texto || "boleta") + (Number(d.importe) ? " (" + plata(d.importe) + ")" : "");
+
+      }
+    ).join(", ");
+
+  }
+
 
 
 
